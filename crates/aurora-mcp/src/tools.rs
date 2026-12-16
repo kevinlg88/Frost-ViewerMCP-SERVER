@@ -9,6 +9,9 @@ pub const OBJECT_CONTENTS: &str = "object_contents";
 pub const OBJECT_CREATE: &str = "object_create";
 pub const OBJECT_ADD_ITEM: &str = "object_add_item";
 pub const OBJECT_REMOVE_ITEM: &str = "object_remove_item";
+pub const OBJECT_GET: &str = "object_get";
+pub const OBJECT_EDIT: &str = "object_edit";
+pub const OBJECT_PAINT: &str = "object_paint";
 pub const OBJECT_LINK: &str = "object_link";
 pub const OBJECT_UNLINK: &str = "object_unlink";
 pub const OBJECT_SET_SALE: &str = "object_set_sale";
@@ -28,6 +31,9 @@ const ALL: &[&str] = &[
     OBJECT_CREATE,
     OBJECT_ADD_ITEM,
     OBJECT_REMOVE_ITEM,
+    OBJECT_GET,
+    OBJECT_EDIT,
+    OBJECT_PAINT,
     OBJECT_LINK,
     OBJECT_UNLINK,
     OBJECT_SET_SALE,
@@ -130,6 +136,54 @@ pub fn list() -> Vec<Value> {
                 "item_id": id("The item to delete, as object_contents names it"),
             }),
             &["object_id", "item_id"],
+        ),
+        tool(
+            OBJECT_GET,
+            "Read one prim: position, rotation, size, shape and the look of each face. \
+             A child prim's position and rotation are relative to its root; a root's are in the region.",
+            true,
+            json!({ "object_id": id("A root or a child prim") }),
+            &["object_id"],
+        ),
+        tool(
+            OBJECT_EDIT,
+            "Move, turn, resize or reshape one prim. Moving or turning the root takes the whole object along; \
+             size and shape only change the prim itself. What is left out stays as it is. Returns the prim before and after.",
+            false,
+            json!({
+                "object_id": id("A root or a child prim"),
+                "position": { "type": "array", "items": { "type": "number", "minimum": -64, "maximum": 4096 }, "minItems": 3, "maxItems": 3, "description": "x, y, z in meters: in the region for a root, relative to the root for a child" },
+                "rotation": { "type": "array", "items": { "type": "number", "minimum": -360, "maximum": 360 }, "minItems": 3, "maxItems": 3, "description": "x, y, z in degrees, as the build window shows and llEuler2Rot takes; relative to the root for a child" },
+                "size": { "type": "array", "items": { "type": "number", "minimum": 0.01, "maximum": 64 }, "minItems": 3, "maxItems": 3, "description": "x, y, z in meters" },
+                "shape": { "type": "string", "enum": ["box", "prism", "pyramid", "tetrahedron", "cylinder", "half_cylinder", "cone", "half_cone", "sphere", "half_sphere", "torus", "tube", "ring"], "description": "New basic shape; drops the previous cut, hollow, twist and so on" },
+                "hollow": { "type": "number", "minimum": 0, "maximum": 0.95 },
+                "cut": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 1 }, "minItems": 2, "maxItems": 2, "description": "Begin and end of the path cut; not for round shapes such as sphere and torus" },
+                "twist": { "type": "array", "items": { "type": "number", "minimum": -360, "maximum": 360 }, "minItems": 2, "maxItems": 2, "description": "Begin and end in degrees; up to 180 on box-like shapes" },
+                "top_size": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 2 }, "minItems": 2, "maxItems": 2, "description": "x, y of the top relative to the base: 1 is equal, 0 a point; not for round shapes" },
+                "top_shear": { "type": "array", "items": { "type": "number", "minimum": -0.5, "maximum": 0.5 }, "minItems": 2, "maxItems": 2, "description": "x, y the top leans; not for round shapes" },
+                "phantom": { "type": "boolean", "description": "Whether avatars pass through the whole object; give its root" },
+            }),
+            &["object_id"],
+        ),
+        tool(
+            OBJECT_PAINT,
+            "Change the look of a prim's faces: color, transparency, glow, fullbright, shininess and texture. \
+             What is left out stays as it is. Faces in pbr_faces show a PBR material over this. Returns the faces before and after.",
+            false,
+            json!({
+                "object_id": id("A root or a child prim"),
+                "faces": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 1, "description": "Face numbers, as object_get lists them; all of them when left out" },
+                "color": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 1 }, "minItems": 3, "maxItems": 3, "description": "Red, green, blue, as in LSL" },
+                "alpha": { "type": "number", "minimum": 0, "maximum": 1, "description": "1 is opaque, 0 invisible" },
+                "glow": { "type": "number", "minimum": 0, "maximum": 1 },
+                "fullbright": { "type": "boolean" },
+                "shiny": { "type": "string", "enum": ["none", "low", "medium", "high"] },
+                "texture": text("blank, or the item_id of a texture in the inventory"),
+                "repeats": { "type": "array", "items": { "type": "number", "minimum": -10000, "maximum": 10000 }, "minItems": 2, "maxItems": 2, "description": "Texture repeats, horizontal and vertical" },
+                "offset": { "type": "array", "items": { "type": "number", "minimum": -1, "maximum": 1 }, "minItems": 2, "maxItems": 2, "description": "Texture offset, horizontal and vertical" },
+                "texture_rotation": { "type": "number", "minimum": -360, "maximum": 360, "description": "Degrees" },
+            }),
+            &["object_id"],
         ),
         tool(
             OBJECT_LINK,

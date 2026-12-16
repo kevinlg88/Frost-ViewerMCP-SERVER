@@ -133,7 +133,7 @@ impl App {
         index.is_some_and(|index| crate::build::root_of(&self.world, index) == index)
     }
 
-    fn mcp_editable(&self, object: Uuid) -> Result<usize, String> {
+    pub(super) fn mcp_editable(&self, object: Uuid) -> Result<usize, String> {
         let index = self.mcp_object_allowed(object)?;
         if !self.build.can_modify(&self.world, index) {
             return Err(format!("{} cannot be modified.", self.mcp_object_name(object)));

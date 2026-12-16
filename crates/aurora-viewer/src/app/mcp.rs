@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 mod objects;
+mod prims;
 use objects::{Known, Label, Offer, sale};
 
 const SCRIPTS_FOLDER: i32 = 10;
@@ -71,6 +72,16 @@ enum Stage {
         next: u32,
         asked: Instant,
         request: Uuid,
+    },
+    Edit {
+        object: Uuid,
+        wanted: Box<prims::Wanted>,
+        before: Value,
+    },
+    Paint {
+        object: Uuid,
+        wanted: Vec<(usize, aurora_prim::te::TextureFace)>,
+        before: Value,
     },
     Rename {
         of: RightsOf,
@@ -160,6 +171,8 @@ impl Stage {
             Stage::Add { .. }
             | Stage::Remove { .. }
             | Stage::Rights { .. }
+            | Stage::Edit { .. }
+            | Stage::Paint { .. }
             | Stage::Rename { .. }
             | Stage::Link { .. }
             | Stage::Unlink { .. }
@@ -178,6 +191,7 @@ impl Stage {
             Stage::Ask { .. } => "The user did not answer the question in the viewer. Nothing was changed.",
             Stage::Remove { .. } => "The region still lists the item, or did not answer. List the contents before retrying.",
             Stage::Rights { .. } => "The new permissions were not confirmed. Check them before retrying.",
+            Stage::Paint { .. } => "The region did not confirm the new look. Check it with object_get before retrying.",
             Stage::Rename { .. } => "The new name was not confirmed. Check it before retrying.",
             Stage::Link { .. } => "The region did not link them all: they may be too far apart. Use object_list before retrying.",
             Stage::Unlink { .. } => "The region did not confirm the unlink. Use object_list before retrying.",
@@ -572,6 +586,9 @@ impl App {
             tools::OBJECT_CREATE => self.mcp_rez(arguments),
             tools::OBJECT_ADD_ITEM => self.mcp_add_item(arguments),
             tools::OBJECT_REMOVE_ITEM => self.mcp_ask_remove(arguments),
+            tools::OBJECT_GET => self.mcp_get(arguments).map(|v| Next::Done(Ok(v))),
+            tools::OBJECT_EDIT => self.mcp_edit(arguments),
+            tools::OBJECT_PAINT => self.mcp_paint(arguments),
             tools::OBJECT_LINK => self.mcp_link(arguments),
             tools::OBJECT_UNLINK => self.mcp_ask_unlink(arguments),
             tools::OBJECT_SET_SALE => self.mcp_sale(arguments),
@@ -588,6 +605,7 @@ impl App {
     fn mcp_late(&self, stage: Stage, arguments: &Value) -> Next {
         match stage {
             Stage::Names { .. } => Next::Done(self.mcp_objects(arguments)),
+            Stage::Edit { object, wanted, before } => self.mcp_edited(object, wanted, before, true),
             stage => Next::Done(Err(stage.late().into())),
         }
     }
@@ -635,6 +653,8 @@ impl App {
             Stage::Remove { object, item, asked } => self.mcp_removed(object, item, asked),
             Stage::Rights { of, next, asked, request } => self.mcp_rights_set(of, next, asked, request),
             Stage::Rename { of, label, asked, request } => self.mcp_renamed(of, label, asked, request),
+            Stage::Edit { object, wanted, before } => self.mcp_edited(object, wanted, before, false),
+            Stage::Paint { object, wanted, before } => self.mcp_painted(object, wanted, before),
             Stage::Link { root, order } => self.mcp_linked(root, order),
             Stage::Unlink { prims } => self.mcp_unlinked(prims),
             Stage::Offer { object, offer } => self.mcp_ask_sale(object, offer).unwrap_or_else(|reason| Next::Done(Err(reason))),
