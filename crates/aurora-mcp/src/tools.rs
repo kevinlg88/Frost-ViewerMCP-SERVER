@@ -5,6 +5,8 @@ pub const INVENTORY_SEARCH: &str = "inventory_search";
 pub const INVENTORY_LIST: &str = "inventory_list";
 pub const OBJECT_LIST: &str = "object_list";
 pub const OBJECT_CONTENTS: &str = "object_contents";
+pub const OBJECT_CREATE: &str = "object_create";
+pub const OBJECT_ADD_ITEM: &str = "object_add_item";
 pub const SCRIPT_READ: &str = "script_read";
 pub const SCRIPT_SAVE: &str = "script_save";
 pub const SCRIPT_CREATE: &str = "script_create";
@@ -15,6 +17,8 @@ const ALL: &[&str] = &[
     INVENTORY_LIST,
     OBJECT_LIST,
     OBJECT_CONTENTS,
+    OBJECT_CREATE,
+    OBJECT_ADD_ITEM,
     SCRIPT_READ,
     SCRIPT_SAVE,
     SCRIPT_CREATE,
@@ -69,6 +73,30 @@ pub fn list() -> Vec<Value> {
             true,
             json!({ "object_id": id("The prim to look into (a root or a child prim)") }),
             &["object_id"],
+        ),
+        tool(
+            OBJECT_CREATE,
+            "Rez a new box prim in front of the avatar. The land must allow building.",
+            false,
+            json!({
+                "name": text("Name, 63 characters at most"),
+                "description": text("Description, 127 characters at most"),
+                "size": { "type": "number", "minimum": 0.01, "maximum": 10, "description": "Side of the box in meters (default 0.5)" },
+                "distance": { "type": "number", "minimum": 1, "maximum": 9, "description": "Meters in front of the avatar (default 2)" },
+            }),
+            &["name"],
+        ),
+        tool(
+            OBJECT_ADD_ITEM,
+            "Put a copy of an inventory item (a script, a notecard...) into one of the user's prims. \
+             Refused for no-copy items, which would leave the inventory.",
+            false,
+            json!({
+                "object_id": id("The prim that receives it"),
+                "item_id": id("The inventory item to copy into it"),
+                "running": { "type": "boolean", "description": "For a script: start it (default true)" },
+            }),
+            &["object_id", "item_id"],
         ),
         tool(
             SCRIPT_READ,

@@ -16,6 +16,10 @@ const DEADLINE: Duration = Duration::from_secs(75);
 const NAMES_DEADLINE: Duration = Duration::from_secs(6);
 const CONTENTS_DEADLINE: Duration = Duration::from_secs(20);
 const RUNNING_DEADLINE: Duration = Duration::from_secs(15);
+const REZ_DEADLINE: Duration = Duration::from_secs(12);
+const ADD_DEADLINE: Duration = Duration::from_secs(25);
+const LIST_AGAIN: Duration = Duration::from_millis(1500);
+const REZ_TOLERANCE: f32 = 1.5;
 const RESTART: Duration = Duration::from_secs(5);
 const NAMES_PER_FRAME: usize = 10;
 const NAMES_KEPT: usize = 10_000;
@@ -31,6 +35,18 @@ enum Answer {
 }
 
 enum Stage {
+    Rez {
+        before: HashSet<Uuid>,
+        at: Vec3,
+        name: String,
+        description: String,
+    },
+    Add {
+        object: Uuid,
+        before: HashSet<Uuid>,
+        kind: i32,
+        asked: Instant,
+    },
     Names {
         missing: HashSet<Uuid>,
     },
@@ -79,6 +95,8 @@ impl Stage {
         match self {
             Stage::Names { .. } => NAMES_DEADLINE,
             Stage::Contents { .. } => CONTENTS_DEADLINE,
+            Stage::Rez { .. } => REZ_DEADLINE,
+            Stage::Add { .. } => ADD_DEADLINE,
             Stage::Prepare { .. } => RUNNING_DEADLINE,
             _ => DEADLINE,
         }
@@ -87,6 +105,8 @@ impl Stage {
     fn late(&self) -> &'static str {
         match self {
             Stage::Contents { .. } => "The region did not send the object's contents in time.",
+            Stage::Rez { .. } => "The object did not appear. This land may not allow building, or it is full.",
+            Stage::Add { .. } => "The item did not show up in the object in time. List its contents before retrying.",
             Stage::Prepare { .. } => "The region did not say whether the script runs or which experience it uses. Nothing was saved.",
             Stage::Create { .. } => {
                 "The region did not confirm the new script in time. Look for it in the folder before creating it again."
@@ -163,6 +183,17 @@ fn required_id(arguments: &Value, name: &str) -> Result<Uuid, String> {
     optional_id(arguments, name)?
         .filter(|id| !id.is_nil())
         .ok_or_else(|| format!("{name} is missing."))
+}
+
+fn number(arguments: &Value, name: &str, usual: f32, least: f32, most: f32) -> Result<f32, String> {
+    match &arguments[name] {
+        Value::Null => Ok(usual),
+        value => value
+            .as_f64()
+            .map(|v| v as f32)
+            .filter(|v| (least..=most).contains(v))
+            .ok_or_else(|| format!("{name} must be a number from {least} to {most}.")),
+    }
 }
 
 fn limit(arguments: &Value) -> usize {
@@ -410,6 +441,8 @@ impl App {
             tools::INVENTORY_LIST => self.mcp_folder(arguments).map(|v| Next::Done(Ok(v))),
             tools::OBJECT_LIST => Ok(self.mcp_ask_names()),
             tools::OBJECT_CONTENTS => self.mcp_ask_contents(arguments),
+            tools::OBJECT_CREATE => self.mcp_rez(arguments),
+            tools::OBJECT_ADD_ITEM => self.mcp_add_item(arguments),
             tools::SCRIPT_READ => self.mcp_read(arguments),
             tools::SCRIPT_SAVE => self.mcp_save(arguments),
             tools::SCRIPT_CREATE => self.mcp_create(arguments),
@@ -434,6 +467,32 @@ impl App {
                     Next::Wait(Stage::Names { missing })
                 }
             }
+            Stage::Rez {
+                before,
+                at,
+                name,
+                description,
+            } => {
+                let new = self.mcp_own_roots().into_iter().find(|(index, id)| {
+                    let near = |o: &crate::world::objects::Object| !o.is_attachment() && o.position.distance(at) < REZ_TOLERANCE;
+                    !before.contains(id) && self.world.objects.get(*index).is_some_and(near)
+                });
+                match new {
+                    Some((index, id)) => Next::Done(self.mcp_rezzed(index, id, name, description)),
+                    None => Next::Wait(Stage::Rez {
+                        before,
+                        at,
+                        name,
+                        description,
+                    }),
+                }
+            }
+            Stage::Add {
+                object,
+                before,
+                kind,
+                asked,
+            } => self.mcp_added(object, before, kind, asked),
             Stage::Contents { object, generation } => {
                 if let Some(reason) = self.mcp.contents_errors.remove(&object) {
                     return Next::Done(Err(format!("The contents could not be read: {reason}")));
@@ -729,6 +788,150 @@ impl App {
         Ok(index)
     }
 
+    fn mcp_rez(&mut self, arguments: &Value) -> Result<Next, String> {
+        let name = text(arguments, "name")?.trim().to_owned();
+        let description = text(arguments, "description")?.trim().to_owned();
+        if name.is_empty() {
+            return Err("name is missing.".into());
+        }
+        check_label(&name, "name", 63)?;
+        check_label(&description, "description", 127)?;
+        let size = number(arguments, "size", 0.5, 0.01, 10.0)?;
+        let distance = number(arguments, "distance", 2.0, 1.0, 9.0)?;
+        if self.world.rlva.enabled() && self.world.rlva.has("rez") {
+            return Err("A restriction (RLVa) on the avatar forbids rezzing now.".into());
+        }
+        if self.mcp.pending.iter().any(|p| matches!(p.stage, Stage::Rez { .. })) {
+            return Err("Another object is being created: wait for it.".into());
+        }
+        let handle = self.world.main_region.ok_or("The region is not ready yet.")?;
+        let agent = &self.world.agent;
+        let at = agent.position + Vec3::new(agent.yaw.cos(), agent.yaw.sin(), 0.0) * (distance + size / 2.0);
+        let size = self.world.prim_limits().clamp(size);
+        let prim = aurora_net::build::NewPrim {
+            handle,
+            group_id: self.world.group_for_rez(self.settings.build.rez_under_land_group),
+            pcode: aurora_prim::params::LL_PCODE_VOLUME,
+            material: 3,
+            add_flags: 0,
+            shape: crate::build::shapes::shapes()[0].raw(),
+            ray_start: at,
+            ray_end: at,
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            bypass_raycast: true,
+            scale: Vec3::splat(size),
+            rotation: glam::Quat::IDENTITY,
+            state: 0,
+        };
+        let before = self.mcp_own_roots().into_iter().map(|(_, id)| id).collect();
+        let stage = Stage::Rez {
+            before,
+            at,
+            name,
+            description,
+        };
+        self.send(NetCommand::Build(BuildCmd::Add(Box::new(prim))));
+        Ok(Next::Enter(stage))
+    }
+
+    fn mcp_rezzed(&mut self, index: usize, object: Uuid, name: String, description: String) -> ToolResult {
+        let o = self.world.objects.get(index).ok_or("The new object is gone.")?;
+        let (handle, local_id, position) = (o.key.region, o.key.local_id, o.position);
+        self.send(NetCommand::Build(BuildCmd::SetName {
+            handle,
+            local_ids: vec![local_id],
+            name: name.clone(),
+        }));
+        if !description.is_empty() {
+            self.send(NetCommand::Build(BuildCmd::SetDescription {
+                handle,
+                local_ids: vec![local_id],
+                description: description.clone(),
+            }));
+        }
+        self.mcp_notice(format!("Claude criou o objeto {name}"));
+        let reply = json!({ "object_id": object, "name": name, "description": description, "position": position.to_array() });
+        self.mcp.names.insert(object, (name, description));
+        Ok(reply)
+    }
+
+    fn mcp_add_item(&mut self, arguments: &Value) -> Result<Next, String> {
+        use crate::build::contents_drop::{Target, plan, reason_text};
+        self.mcp_inventory_allowed()?;
+        let object = required_id(arguments, "object_id")?;
+        let item = required_id(arguments, "item_id")?;
+        let stopped = arguments["running"].as_bool() == Some(false);
+        let index = self.mcp_object_allowed(object)?;
+        let known = self
+            .world
+            .inventory
+            .items
+            .get(&item)
+            .ok_or("There is no such item in the inventory.")?;
+        let (name, kind) = (known.name.clone(), known.asset_type);
+        let drops =
+            plan(&self.world, &[item], index, stopped, Target::Panel).map_err(|reason| format!("Refused: {}", reason_text(reason)))?;
+        if drops.iter().any(|drop| drop.consume.is_some()) {
+            return Err(format!("{name} is no-copy: it would leave the inventory. Refused."));
+        }
+        let inventory = self
+            .build
+            .contents
+            .objects
+            .get(&object)
+            .ok_or("Call object_contents on that prim first, so the new item can be told from the others.")?;
+        let before = inventory.items.iter().map(|i| i.item_id).collect();
+        for drop in drops {
+            self.send(NetCommand::Build(drop.command));
+        }
+        self.build.contents_changed(object);
+        self.mcp_notice(format!("Claude colocou {name} em um objeto"));
+        Ok(Next::Enter(Stage::Add {
+            object,
+            before,
+            kind,
+            asked: Instant::now(),
+        }))
+    }
+
+    fn mcp_added(&mut self, object: Uuid, before: HashSet<Uuid>, kind: i32, asked: Instant) -> Next {
+        let contents = &self.build.contents;
+        let found = contents.objects.get(&object).and_then(|inv| {
+            inv.items
+                .iter()
+                .find(|i| !i.is_folder && i32::from(i.asset_type) == kind && !before.contains(&i.item_id))
+        });
+        if let Some(item) = found {
+            let running = contents.running.get(&(object, item.item_id));
+            return Next::Done(Ok(json!({ "object_id": object, "item": task_item(item, running) })));
+        }
+        let asked = if asked.elapsed() > LIST_AGAIN {
+            if let Some(index) = self.world.objects.index_of_uuid(&object) {
+                self.build.request_contents(&self.world, index, true);
+                self.flush_build();
+            }
+            Instant::now()
+        } else {
+            asked
+        };
+        Next::Wait(Stage::Add {
+            object,
+            before,
+            kind,
+            asked,
+        })
+    }
+
+    fn mcp_notice(&mut self, title: String) {
+        self.world.notifications.push(
+            crate::world::notifications::Kind::Info,
+            title,
+            "",
+            crate::world::notifications::Data::None,
+        );
+    }
+
     fn mcp_ask_contents(&mut self, arguments: &Value) -> Result<Next, String> {
         let object = required_id(arguments, "object_id")?;
         let index = self.mcp_object_allowed(object)?;
@@ -932,12 +1135,7 @@ impl App {
         }
         let action = if backup.is_some() { "salvou" } else { "criou" };
         let outcome = if saved.compiled { "" } else { ", com erro de compilação" };
-        self.world.notifications.push(
-            crate::world::notifications::Kind::Info,
-            format!("Claude {action} o script {name}{outcome}"),
-            "",
-            crate::world::notifications::Data::None,
-        );
+        self.mcp_notice(format!("Claude {action} o script {name}{outcome}"));
         json!({
             "item_id": target.item,
             "object_id": (!target.object.is_nil()).then_some(target.object),
