@@ -18,6 +18,7 @@ const CONTENTS_DEADLINE: Duration = Duration::from_secs(20);
 const RUNNING_DEADLINE: Duration = Duration::from_secs(15);
 const REZ_DEADLINE: Duration = Duration::from_secs(12);
 const ADD_DEADLINE: Duration = Duration::from_secs(25);
+const ASK_DEADLINE: Duration = Duration::from_secs(100);
 const LIST_AGAIN: Duration = Duration::from_millis(1500);
 const REZ_TOLERANCE: f32 = 1.5;
 const RESTART: Duration = Duration::from_secs(5);
@@ -32,9 +33,40 @@ enum Answer {
     Saved(Result<ScriptSaved, String>),
     Experience(Result<Uuid, String>),
     Created(Box<Result<InvItem, String>>),
+    Edited(Box<Result<aurora_net::inventory::operations::Reply, String>>),
+}
+
+#[derive(Clone, Copy)]
+enum RightsOf {
+    Object(Uuid),
+    Content { object: Uuid, item: Uuid },
+    Item(Uuid),
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Remove { object: Uuid, item: Uuid },
+    Rights { of: RightsOf, next: u32 },
 }
 
 enum Stage {
+    Ask {
+        id: Uuid,
+        action: Action,
+        title: String,
+        lines: Vec<String>,
+    },
+    Remove {
+        object: Uuid,
+        item: Uuid,
+        asked: Instant,
+    },
+    Rights {
+        of: RightsOf,
+        next: u32,
+        asked: Instant,
+        request: Uuid,
+    },
     Rez {
         before: HashSet<Uuid>,
         at: Vec3,
@@ -98,7 +130,8 @@ impl Stage {
             Stage::Names { .. } => NAMES_DEADLINE,
             Stage::Contents { .. } => CONTENTS_DEADLINE,
             Stage::Rez { .. } => REZ_DEADLINE,
-            Stage::Add { .. } => ADD_DEADLINE,
+            Stage::Add { .. } | Stage::Remove { .. } | Stage::Rights { .. } => ADD_DEADLINE,
+            Stage::Ask { .. } => ASK_DEADLINE,
             Stage::Prepare { .. } => RUNNING_DEADLINE,
             _ => DEADLINE,
         }
@@ -108,6 +141,9 @@ impl Stage {
         match self {
             Stage::Contents { .. } => "The region did not send the object's contents in time.",
             Stage::Rez { .. } => "The object did not appear. This land may not allow building, or it is full.",
+            Stage::Ask { .. } => "The user did not answer the question in the viewer. Nothing was changed.",
+            Stage::Remove { .. } => "The region still lists the item, or did not answer. List the contents before retrying.",
+            Stage::Rights { .. } => "The new permissions were not confirmed. Check them before retrying.",
             Stage::Add { .. } => "The item did not show up in the object in time. List its contents before retrying.",
             Stage::Prepare { .. } => "The region did not say whether the script runs or which experience it uses. Nothing was saved.",
             Stage::Create { .. } => {
@@ -144,6 +180,8 @@ pub(super) struct Mcp {
     before_error: HashMap<ScriptTarget, (bool, CompileTarget)>,
     names: HashMap<Uuid, (String, String)>,
     ask_names: VecDeque<Uuid>,
+    verdicts: HashMap<Uuid, bool>,
+    next_owner: HashMap<Uuid, u32>,
 }
 
 impl Mcp {
@@ -254,6 +292,29 @@ fn contains(haystack: &str, lowercase_needle: &str) -> bool {
     haystack.to_lowercase().contains(lowercase_needle)
 }
 
+fn wanted_rights(arguments: &Value) -> Result<u32, String> {
+    let mut mask = 0;
+    for (name, bit) in [("copy", perm::COPY), ("modify", perm::MODIFY), ("transfer", perm::TRANSFER)] {
+        let on = arguments[name].as_bool().ok_or_else(|| format!("{name} must be true or false."))?;
+        if on {
+            mask |= bit;
+        }
+    }
+    if mask & (perm::COPY | perm::TRANSFER) == 0 {
+        return Err("Second Life requires copy or transfer for the next owner.".into());
+    }
+    Ok(mask)
+}
+
+fn rights_text(mask: u32) -> String {
+    let names: Vec<&str> = [(perm::COPY, "copy"), (perm::MODIFY, "modify"), (perm::TRANSFER, "transfer")]
+        .into_iter()
+        .filter(|(bit, _)| mask & bit != 0)
+        .map(|(_, name)| name)
+        .collect();
+    if names.is_empty() { "nenhuma".into() } else { names.join(", ") }
+}
+
 fn compile_target(arguments: &Value) -> Result<Option<CompileTarget>, String> {
     use CompileTarget::{Lsl2, LslLuau, Luau, Mono};
     let name = text(arguments, "compile_for")?;
@@ -346,6 +407,9 @@ impl App {
             NetEvent::InventoryContentSaved { request, result, .. } if self.mcp.issued.contains(request) => {
                 (*request, Answer::Created(Box::new(result.clone())))
             }
+            NetEvent::InventoryEdited { request, result } if self.mcp.issued.contains(request) => {
+                (*request, Answer::Edited(Box::new(result.clone())))
+            }
             NetEvent::TaskInventory {
                 object,
                 result: Err(reason),
@@ -366,9 +430,11 @@ impl App {
             NetEvent::ObjectProperties(list) => {
                 if self.mcp.names.len() > NAMES_KEPT {
                     self.mcp.names.clear();
+                    self.mcp.next_owner.clear();
                 }
                 for p in list {
                     self.mcp.names.insert(p.object_id, (p.name.clone(), p.description.clone()));
+                    self.mcp.next_owner.insert(p.object_id, p.next_owner_mask);
                 }
                 return false;
             }
@@ -419,6 +485,7 @@ impl App {
         if self.mcp.pending.is_empty() {
             self.mcp.answers.clear();
             self.mcp.contents_errors.clear();
+            self.mcp.verdicts.clear();
         }
     }
 
@@ -459,6 +526,8 @@ impl App {
             tools::OBJECT_CONTENTS => self.mcp_ask_contents(arguments),
             tools::OBJECT_CREATE => self.mcp_rez(arguments),
             tools::OBJECT_ADD_ITEM => self.mcp_add_item(arguments),
+            tools::OBJECT_REMOVE_ITEM => self.mcp_ask_remove(arguments),
+            tools::SET_NEXT_OWNER => self.mcp_ask_rights(arguments),
             tools::SCRIPT_READ => self.mcp_read(arguments),
             tools::SCRIPT_SAVE => self.mcp_save(arguments),
             tools::SCRIPT_CREATE => self.mcp_create(arguments),
@@ -509,6 +578,13 @@ impl App {
                 kind,
                 asked,
             } => self.mcp_added(object, before, kind, asked),
+            Stage::Ask { id, action, title, lines } => match self.mcp.verdicts.remove(&id).or(self.demo.then_some(true)) {
+                Some(true) => self.mcp_do(action).unwrap_or_else(|reason| Next::Done(Err(reason))),
+                Some(false) => Next::Done(Err("The user refused this in the viewer. Nothing was changed.".into())),
+                None => Next::Wait(Stage::Ask { id, action, title, lines }),
+            },
+            Stage::Remove { object, item, asked } => self.mcp_removed(object, item, asked),
+            Stage::Rights { of, next, asked, request } => self.mcp_rights_set(of, next, asked, request),
             Stage::Contents { object, generation } => {
                 if let Some(reason) = self.mcp.contents_errors.remove(&object) {
                     return Next::Done(Err(format!("The contents could not be read: {reason}")));
@@ -797,6 +873,7 @@ impl App {
                 "object_id": id,
                 "name": known.map(|(name, _)| name),
                 "worn_item_id": o.attachment_item_id(),
+                "next_owner": self.mcp.next_owner.get(&id).copied().map(rights),
                 "description": description,
                 "worn": o.is_attachment(),
                 "can_modify": self.build.can_modify(&self.world, index),
@@ -959,6 +1036,292 @@ impl App {
             kind,
             asked,
         })
+    }
+
+    fn mcp_content(&self, object: Uuid, item: Uuid) -> Result<&TaskItem, String> {
+        self.build
+            .contents
+            .objects
+            .get(&object)
+            .and_then(|inv| inv.items.iter().find(|i| i.item_id == item && !i.is_folder))
+            .ok_or_else(|| "There is no such item known in that prim. Call object_contents on it first.".into())
+    }
+
+    fn mcp_object_name(&self, object: Uuid) -> String {
+        self.mcp_label(object).map_or_else(|| object.to_string(), |(name, _)| name)
+    }
+
+    fn mcp_ask_remove(&mut self, arguments: &Value) -> Result<Next, String> {
+        let object = required_id(arguments, "object_id")?;
+        let item = required_id(arguments, "item_id")?;
+        self.mcp_removable(object)?;
+        let known = self.mcp_content(object, item)?;
+        let lines = vec![
+            format!("Item: {} ({})", known.name, type_name(known.asset_type.into())),
+            format!("Objeto: {}", self.mcp_object_name(object)),
+            "A remoção é definitiva: o item não vai para a lixeira.".into(),
+        ];
+        Ok(Next::Enter(Stage::Ask {
+            id: Uuid::new_v4(),
+            action: Action::Remove { object, item },
+            title: "Claude quer remover um item".into(),
+            lines,
+        }))
+    }
+
+    fn mcp_removable(&self, object: Uuid) -> Result<usize, String> {
+        let index = self.mcp_object_allowed(object)?;
+        if !self.build.contents_removable(&self.world, index) {
+            return Err("That object does not allow changes to its contents.".into());
+        }
+        Ok(index)
+    }
+
+    fn mcp_ask_rights(&mut self, arguments: &Value) -> Result<Next, String> {
+        let wanted = wanted_rights(arguments)?;
+        let of = match (optional_id(arguments, "object_id")?, optional_id(arguments, "item_id")?) {
+            (Some(object), Some(item)) => RightsOf::Content { object, item },
+            (Some(object), None) => RightsOf::Object(object),
+            (None, Some(item)) => RightsOf::Item(item),
+            (None, None) => return Err("Give item_id, object_id or both.".into()),
+        };
+        let (name, before, held) = match of {
+            RightsOf::Object(object) => {
+                let index = self.mcp_object_allowed(object)?;
+                if crate::build::root_of(&self.world, index) != index {
+                    return Err("Give the root prim: the permissions are the whole object's.".into());
+                }
+                if !self.build.can_modify(&self.world, index) {
+                    return Err("That object cannot be modified.".into());
+                }
+                if self.world.objects.get(index).is_some_and(|o| o.is_attachment()) {
+                    return Err("That object is worn: change its inventory item instead.".into());
+                }
+                let before = self.mcp.next_owner.get(&object).copied();
+                (format!("Objeto: {}", self.mcp_object_name(object)), before, perm::UNRESTRICTED)
+            }
+            RightsOf::Content { object, item } => {
+                self.mcp_removable(object)?;
+                let known = self.mcp_content(object, item)?;
+                let name = format!("Item: {}, dentro de {}", known.name, self.mcp_object_name(object));
+                (name, Some(known.next_owner_mask), known.base_mask & known.owner_mask)
+            }
+            RightsOf::Item(item) => {
+                self.mcp_inventory_allowed()?;
+                let inventory = &self.world.inventory;
+                let known = inventory.items.get(&item).ok_or("There is no such item in the inventory.")?;
+                if !rules::mutable(inventory, item) || matches!(known.asset_type, 2 | 24 | 25) || !rules::next_owner_editable(known) {
+                    return Err(format!("The permissions of {} cannot be changed.", known.name));
+                }
+                let held = known.base_mask & rules::held(inventory, known);
+                (format!("Item do inventário: {}", known.name), Some(known.next_owner_mask), held)
+            }
+        };
+        if wanted & !held != 0 {
+            return Err(format!(
+                "The user does not hold these rights to give: {}.",
+                rights_text(wanted & !held)
+            ));
+        }
+        let mut lines = vec![
+            name,
+            format!("Próximo dono, antes: {}", before.map_or_else(|| "não sei".into(), rights_text)),
+            format!("Próximo dono, depois: {}", rights_text(wanted)),
+        ];
+        if wanted == perm::UNRESTRICTED {
+            lines.push("Atenção: quem receber fica com permissão total (full perm).".into());
+        }
+        Ok(Next::Enter(Stage::Ask {
+            id: Uuid::new_v4(),
+            action: Action::Rights { of, next: wanted },
+            title: "Claude quer mudar uma permissão".into(),
+            lines,
+        }))
+    }
+
+    fn mcp_do(&mut self, action: Action) -> Result<Next, String> {
+        match action {
+            Action::Remove { object, item } => {
+                let index = self.mcp_removable(object)?;
+                self.mcp_content(object, item)?;
+                self.build.remove_item(&self.world, index, item);
+                self.build.request_contents(&self.world, index, true);
+                self.flush_build();
+                Ok(Next::Enter(Stage::Remove {
+                    object,
+                    item,
+                    asked: Instant::now(),
+                }))
+            }
+            Action::Rights { of, next } => self.mcp_set_rights(of, next),
+        }
+    }
+
+    fn mcp_list_again(&mut self, object: Uuid) {
+        if let Some(index) = self.world.objects.index_of_uuid(&object) {
+            self.build.request_contents(&self.world, index, true);
+            self.flush_build();
+        }
+    }
+
+    fn mcp_removed(&mut self, object: Uuid, item: Uuid, asked: Instant) -> Next {
+        let inventory = self.build.contents.objects.get(&object);
+        let listed = inventory.is_some_and(|inv| !inv.loading && inv.requested.is_some());
+        if !listed {
+            return Next::Wait(Stage::Remove { object, item, asked });
+        }
+        if self.mcp_content(object, item).is_err() {
+            return Next::Done(Ok(json!({ "object_id": object, "item_id": item, "removed": true })));
+        }
+        let asked = if asked.elapsed() > LIST_AGAIN {
+            self.mcp_list_again(object);
+            Instant::now()
+        } else {
+            asked
+        };
+        Next::Wait(Stage::Remove { object, item, asked })
+    }
+
+    fn mcp_set_rights(&mut self, of: RightsOf, next: u32) -> Result<Next, String> {
+        let mut request = Uuid::nil();
+        match of {
+            RightsOf::Object(object) => {
+                let index = self.mcp_object_allowed(object)?;
+                let o = self.world.objects.get(index).ok_or("The object is gone.")?;
+                let (handle, local_id) = (o.key.region, o.key.local_id);
+                self.mcp.next_owner.remove(&object);
+                for (set, mask) in [(true, next), (false, perm::UNRESTRICTED & !next)] {
+                    if mask != 0 {
+                        self.send(NetCommand::Build(BuildCmd::SetPermissions {
+                            handle,
+                            local_ids: vec![local_id],
+                            field: aurora_net::build::perm_field::NEXT_OWNER,
+                            set,
+                            mask,
+                        }));
+                    }
+                }
+                self.send(NetCommand::RequestObjectProperties { handle, object });
+            }
+            RightsOf::Content { object, item } => {
+                let index = self.mcp_removable(object)?;
+                let o = self.world.objects.get(index).ok_or("The object is gone.")?;
+                let (handle, local_id) = (o.key.region, o.key.local_id);
+                let mut changed = self.mcp_content(object, item)?.clone();
+                changed.next_owner_mask = changed.next_owner_mask & !perm::UNRESTRICTED | next;
+                self.send(NetCommand::Build(BuildCmd::UpdateTaskInventory {
+                    handle,
+                    local_id,
+                    item: Box::new(changed),
+                }));
+                self.build.contents_changed(object);
+                self.mcp_list_again(object);
+            }
+            RightsOf::Item(item) => {
+                let inventory = &self.world.inventory;
+                let known = inventory.items.get(&item).ok_or("The item is gone.")?;
+                let mask = known.next_owner_mask & !perm::UNRESTRICTED | next;
+                let body = aurora_llsd::llsd_map! {
+                    "permissions" => aurora_llsd::llsd_map! {
+                        "next_owner_mask" => mask as i32,
+                        "group_mask" => known.group_mask as i32,
+                        "everyone_mask" => known.everyone_mask as i32
+                    }
+                };
+                let change = rules::patch(inventory, item, body)?;
+                request = self.mcp.issue();
+                self.send(NetCommand::EditInventory { request, change });
+            }
+        }
+        Ok(Next::Enter(Stage::Rights {
+            of,
+            next,
+            asked: Instant::now(),
+            request,
+        }))
+    }
+
+    fn mcp_rights_set(&mut self, of: RightsOf, next: u32, asked: Instant, request: Uuid) -> Next {
+        let again = asked.elapsed() > LIST_AGAIN;
+        let (known, reply) = match of {
+            RightsOf::Object(object) => {
+                let known = self.mcp.next_owner.get(&object).copied();
+                if again && let Some(handle) = self.mcp_region_of(object) {
+                    self.send(NetCommand::RequestObjectProperties { handle, object });
+                }
+                (known, json!({ "object_id": object }))
+            }
+            RightsOf::Content { object, item } => {
+                let inventory = self.build.contents.objects.get(&object);
+                let listed = inventory.is_some_and(|inv| !inv.loading && inv.requested.is_some());
+                let known = self.mcp_content(object, item).ok().filter(|_| listed).map(|i| i.next_owner_mask);
+                if again && listed {
+                    self.mcp_list_again(object);
+                }
+                (known, json!({ "object_id": object, "item_id": item }))
+            }
+            RightsOf::Item(item) => {
+                match self.mcp.answers.remove(&request) {
+                    Some(Answer::Edited(result)) => match *result {
+                        Ok(reply) => {
+                            self.world.inventory.remove(&reply.removed);
+                            self.world.inventory.apply(reply.contents);
+                        }
+                        Err(reason) => return Next::Done(Err(format!("The permissions were not changed: {reason}"))),
+                    },
+                    _ if self.mcp.issued.contains(&request) => {
+                        return Next::Wait(Stage::Rights { of, next, asked, request });
+                    }
+                    _ => {}
+                }
+                if again {
+                    let owner = self.world.agent_id;
+                    self.send(NetCommand::FetchItems { items: vec![item], owner });
+                }
+                let known = self.world.inventory.items.get(&item).map(|i| i.next_owner_mask);
+                (known, json!({ "item_id": item }))
+            }
+        };
+        if let Some(mask) = known.filter(|mask| mask & perm::UNRESTRICTED == next) {
+            let mut reply = reply;
+            reply["next_owner"] = rights(mask);
+            return Next::Done(Ok(reply));
+        }
+        let asked = if again { Instant::now() } else { asked };
+        Next::Wait(Stage::Rights { of, next, asked, request })
+    }
+
+    pub(super) fn show_mcp(&mut self, ctx: &egui::Context, p: &Palette) {
+        use egui::RichText;
+        let question = self.mcp.pending.iter().find_map(|pending| match &pending.stage {
+            Stage::Ask { id, title, lines, .. } if !self.mcp.verdicts.contains_key(id) => Some((*id, title, lines)),
+            _ => None,
+        });
+        let Some((id, title, lines)) = question else { return };
+        let mut answer = None;
+        let modal = crate::ui::widgets::Modal::new(egui::Id::unique("frost_mcp_question")).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(RichText::new(title).size(15.0).strong().color(p.ink));
+            ui.add_space(8.0);
+            for line in lines {
+                ui.add(egui::Label::new(RichText::new(line).size(12.5).color(p.ink)).wrap());
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if crate::ui::widgets::flat_button(ui, p, "Permitir").clicked() {
+                    answer = Some(true);
+                }
+                if crate::ui::widgets::default_button(crate::ui::widgets::flat_button(ui, p, "Recusar")).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        if let Some(answer) = answer {
+            self.mcp.verdicts.insert(id, answer);
+        }
     }
 
     fn mcp_notice(&mut self, title: String) {
@@ -1251,6 +1614,11 @@ mod tests {
         assert!(type_filter(&json!({ "type": "gold" })).is_err());
         assert_eq!(compile_target(&json!({ "compile_for": "mono" })), Ok(Some(CompileTarget::Mono)));
         assert_eq!(compile_target(&json!({})), Ok(None));
+        let wanted = |copy, modify, transfer| wanted_rights(&json!({ "copy": copy, "modify": modify, "transfer": transfer }));
+        assert_eq!(wanted(true, false, false), Ok(perm::COPY));
+        assert_eq!(wanted(true, true, true), Ok(perm::UNRESTRICTED));
+        assert!(wanted(false, true, false).is_err());
+        assert!(wanted_rights(&json!({ "copy": true })).is_err());
         assert!(compile_target(&json!({ "compile_for": "java" })).is_err());
         assert!(check_label("a|b", "name", 63).is_err());
         assert!(check_label(&"é".repeat(32), "name", 63).is_err());

@@ -7,6 +7,8 @@ pub const OBJECT_LIST: &str = "object_list";
 pub const OBJECT_CONTENTS: &str = "object_contents";
 pub const OBJECT_CREATE: &str = "object_create";
 pub const OBJECT_ADD_ITEM: &str = "object_add_item";
+pub const OBJECT_REMOVE_ITEM: &str = "object_remove_item";
+pub const SET_NEXT_OWNER: &str = "set_next_owner";
 pub const SCRIPT_READ: &str = "script_read";
 pub const SCRIPT_SAVE: &str = "script_save";
 pub const SCRIPT_CREATE: &str = "script_create";
@@ -19,6 +21,8 @@ const ALL: &[&str] = &[
     OBJECT_CONTENTS,
     OBJECT_CREATE,
     OBJECT_ADD_ITEM,
+    OBJECT_REMOVE_ITEM,
+    SET_NEXT_OWNER,
     SCRIPT_READ,
     SCRIPT_SAVE,
     SCRIPT_CREATE,
@@ -99,6 +103,32 @@ pub fn list() -> Vec<Value> {
             &["object_id", "item_id"],
         ),
         tool(
+            OBJECT_REMOVE_ITEM,
+            "Delete one item from inside one of the user's prims, for good (it does not go to the Trash). \
+             The user must accept it in a window of the viewer. Call object_contents first.",
+            false,
+            json!({
+                "object_id": id("The prim that holds the item"),
+                "item_id": id("The item to delete, as object_contents names it"),
+            }),
+            &["object_id", "item_id"],
+        ),
+        tool(
+            SET_NEXT_OWNER,
+            "Set what the next owner may do with an inventory item (item_id), an item inside a prim (item_id and object_id) \
+             or a rezzed object itself (object_id). The user must accept it in a window of the viewer. \
+             Second Life requires copy or transfer.",
+            false,
+            json!({
+                "item_id": id("The item; leave out for the object itself"),
+                "object_id": id("The prim that holds the item, or the object itself"),
+                "copy": { "type": "boolean" },
+                "modify": { "type": "boolean" },
+                "transfer": { "type": "boolean" },
+            }),
+            &["copy", "modify", "transfer"],
+        ),
+        tool(
             SCRIPT_READ,
             "Read a script's source, from the inventory or from inside a prim. Returns its md5, needed to save it.",
             true,
@@ -146,6 +176,6 @@ fn tool(name: &str, description: &str, read_only: bool, properties: Value, requi
             "required": required,
             "additionalProperties": false,
         },
-        "annotations": { "readOnlyHint": read_only, "destructiveHint": name == SCRIPT_SAVE, "openWorldHint": false },
+        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | OBJECT_REMOVE_ITEM | SET_NEXT_OWNER), "openWorldHint": false },
     })
 }
