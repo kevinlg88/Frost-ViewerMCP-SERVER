@@ -9,6 +9,10 @@ pub const OBJECT_CONTENTS: &str = "object_contents";
 pub const OBJECT_CREATE: &str = "object_create";
 pub const OBJECT_ADD_ITEM: &str = "object_add_item";
 pub const OBJECT_REMOVE_ITEM: &str = "object_remove_item";
+pub const OBJECT_LINK: &str = "object_link";
+pub const OBJECT_UNLINK: &str = "object_unlink";
+pub const OBJECT_SET_SALE: &str = "object_set_sale";
+pub const RENAME: &str = "rename";
 pub const SET_NEXT_OWNER: &str = "set_next_owner";
 pub const SCRIPT_READ: &str = "script_read";
 pub const SCRIPT_SAVE: &str = "script_save";
@@ -24,6 +28,10 @@ const ALL: &[&str] = &[
     OBJECT_CREATE,
     OBJECT_ADD_ITEM,
     OBJECT_REMOVE_ITEM,
+    OBJECT_LINK,
+    OBJECT_UNLINK,
+    OBJECT_SET_SALE,
+    RENAME,
     SET_NEXT_OWNER,
     SCRIPT_READ,
     SCRIPT_SAVE,
@@ -124,6 +132,56 @@ pub fn list() -> Vec<Value> {
             &["object_id", "item_id"],
         ),
         tool(
+            OBJECT_LINK,
+            "Link rezzed objects of the user into one linkset. root_id stays the root (link 1), then come object_ids in this order, \
+             then the prims the root already had. When one of them already is a linkset, its link numbers change \
+             and the user must accept it in a window of the viewer.",
+            false,
+            json!({
+                "root_id": id("The root prim of the resulting linkset"),
+                "object_ids": {
+                    "type": "array",
+                    "items": { "type": "string", "format": "uuid" },
+                    "minItems": 1,
+                    "maxItems": 250,
+                    "description": "The other objects to link, by their root prims",
+                },
+            }),
+            &["root_id", "object_ids"],
+        ),
+        tool(
+            OBJECT_UNLINK,
+            "Take one child prim out of its linkset, or the whole linkset apart when given its root. \
+             The user must accept it in a window of the viewer.",
+            false,
+            json!({ "object_id": id("A child prim to take out, or the root to take everything apart") }),
+            &["object_id"],
+        ),
+        tool(
+            OBJECT_SET_SALE,
+            "Put a rezzed object up for sale, change its price or take it off sale. The user must accept it in a window of the viewer.",
+            false,
+            json!({
+                "object_id": id("The object's root prim"),
+                "sell": { "type": "string", "enum": ["no", "original", "copy", "contents"], "description": "What the buyer gets; no takes it off sale" },
+                "price": { "type": "integer", "minimum": 0, "maximum": 999999999, "description": "Price in L$; required unless sell is no" },
+            }),
+            &["object_id", "sell"],
+        ),
+        tool(
+            RENAME,
+            "Change the name, the description or both of an inventory item (item_id), an item inside a prim (item_id and object_id) \
+             or a rezzed prim itself (object_id, a root or a child). What is left out stays as it is.",
+            false,
+            json!({
+                "item_id": id("The item; leave out for the prim itself"),
+                "object_id": id("The prim that holds the item, or the prim itself"),
+                "name": text("New name, 63 characters at most"),
+                "description": text("New description, 127 characters at most; empty clears it"),
+            }),
+            &[],
+        ),
+        tool(
             SET_NEXT_OWNER,
             "Set what the next owner may do with an inventory item (item_id), an item inside a prim (item_id and object_id) \
              or a rezzed object itself (object_id). The user must accept it in a window of the viewer. \
@@ -186,6 +244,6 @@ fn tool(name: &str, description: &str, read_only: bool, properties: Value, requi
             "required": required,
             "additionalProperties": false,
         },
-        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | OBJECT_REMOVE_ITEM | SET_NEXT_OWNER), "openWorldHint": false },
+        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | OBJECT_REMOVE_ITEM | OBJECT_UNLINK | OBJECT_SET_SALE | SET_NEXT_OWNER), "openWorldHint": false },
     })
 }

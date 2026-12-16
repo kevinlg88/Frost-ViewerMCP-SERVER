@@ -10,6 +10,9 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod objects;
+use objects::{Known, Label, Offer, sale};
+
 const SCRIPTS_FOLDER: i32 = 10;
 const TRASH_FOLDER: i32 = 14;
 const DEADLINE: Duration = Duration::from_secs(75);
@@ -43,10 +46,12 @@ enum RightsOf {
     Item(Uuid),
 }
 
-#[derive(Clone, Copy)]
 enum Action {
     Remove { object: Uuid, item: Uuid },
     Rights { of: RightsOf, next: u32 },
+    Link { root: Uuid, others: Vec<Uuid> },
+    Unlink { object: Uuid },
+    Sale { object: Uuid, offer: Offer },
 }
 
 enum Stage {
@@ -66,6 +71,28 @@ enum Stage {
         next: u32,
         asked: Instant,
         request: Uuid,
+    },
+    Rename {
+        of: RightsOf,
+        label: Label,
+        asked: Instant,
+        request: Uuid,
+    },
+    Link {
+        root: Uuid,
+        order: Vec<Uuid>,
+    },
+    Unlink {
+        prims: Vec<Uuid>,
+    },
+    Offer {
+        object: Uuid,
+        offer: Offer,
+    },
+    Sale {
+        object: Uuid,
+        offer: Offer,
+        asked: Instant,
     },
     Rez {
         before: HashSet<Uuid>,
@@ -130,7 +157,14 @@ impl Stage {
             Stage::Names { .. } => NAMES_DEADLINE,
             Stage::Contents { .. } => CONTENTS_DEADLINE,
             Stage::Rez { .. } => REZ_DEADLINE,
-            Stage::Add { .. } | Stage::Remove { .. } | Stage::Rights { .. } => ADD_DEADLINE,
+            Stage::Add { .. }
+            | Stage::Remove { .. }
+            | Stage::Rights { .. }
+            | Stage::Rename { .. }
+            | Stage::Link { .. }
+            | Stage::Unlink { .. }
+            | Stage::Offer { .. }
+            | Stage::Sale { .. } => ADD_DEADLINE,
             Stage::Ask { .. } => ASK_DEADLINE,
             Stage::Prepare { .. } => RUNNING_DEADLINE,
             _ => DEADLINE,
@@ -144,6 +178,11 @@ impl Stage {
             Stage::Ask { .. } => "The user did not answer the question in the viewer. Nothing was changed.",
             Stage::Remove { .. } => "The region still lists the item, or did not answer. List the contents before retrying.",
             Stage::Rights { .. } => "The new permissions were not confirmed. Check them before retrying.",
+            Stage::Rename { .. } => "The new name was not confirmed. Check it before retrying.",
+            Stage::Link { .. } => "The region did not link them all: they may be too far apart. Use object_list before retrying.",
+            Stage::Unlink { .. } => "The region did not confirm the unlink. Use object_list before retrying.",
+            Stage::Offer { .. } => "The region did not send the object's permissions and price. Nothing was changed.",
+            Stage::Sale { .. } => "The sale was not confirmed. Check it with object_list before retrying.",
             Stage::Add { .. } => "The item did not show up in the object in time. List its contents before retrying.",
             Stage::Prepare { .. } => "The region did not say whether the script runs or which experience it uses. Nothing was saved.",
             Stage::Create { .. } => {
@@ -180,8 +219,9 @@ pub(super) struct Mcp {
     before_error: HashMap<ScriptTarget, (bool, CompileTarget)>,
     names: HashMap<Uuid, (String, String)>,
     ask_names: VecDeque<Uuid>,
+    fresh: HashSet<Uuid>,
     verdicts: HashMap<Uuid, bool>,
-    next_owner: HashMap<Uuid, u32>,
+    known: HashMap<Uuid, Known>,
 }
 
 impl Mcp {
@@ -430,11 +470,13 @@ impl App {
             NetEvent::ObjectProperties(list) => {
                 if self.mcp.names.len() > NAMES_KEPT {
                     self.mcp.names.clear();
-                    self.mcp.next_owner.clear();
+                    self.mcp.fresh.clear();
+                    self.mcp.known.clear();
                 }
                 for p in list {
+                    self.mcp.fresh.insert(p.object_id);
                     self.mcp.names.insert(p.object_id, (p.name.clone(), p.description.clone()));
-                    self.mcp.next_owner.insert(p.object_id, p.next_owner_mask);
+                    self.mcp.known.insert(p.object_id, Known::of(p));
                 }
                 return false;
             }
@@ -530,6 +572,10 @@ impl App {
             tools::OBJECT_CREATE => self.mcp_rez(arguments),
             tools::OBJECT_ADD_ITEM => self.mcp_add_item(arguments),
             tools::OBJECT_REMOVE_ITEM => self.mcp_ask_remove(arguments),
+            tools::OBJECT_LINK => self.mcp_link(arguments),
+            tools::OBJECT_UNLINK => self.mcp_ask_unlink(arguments),
+            tools::OBJECT_SET_SALE => self.mcp_sale(arguments),
+            tools::RENAME => self.mcp_rename(arguments),
             tools::SET_NEXT_OWNER => self.mcp_ask_rights(arguments),
             tools::SCRIPT_READ => self.mcp_read(arguments),
             tools::SCRIPT_SAVE => self.mcp_save(arguments),
@@ -549,7 +595,7 @@ impl App {
     fn mcp_advance(&mut self, stage: Stage, arguments: &Value) -> Next {
         match stage {
             Stage::Names { missing } => {
-                if missing.iter().all(|id| self.mcp_label(*id).is_some()) {
+                if missing.iter().all(|id| self.mcp.fresh.contains(id)) {
                     Next::Done(self.mcp_objects(arguments))
                 } else {
                     Next::Wait(Stage::Names { missing })
@@ -588,6 +634,11 @@ impl App {
             },
             Stage::Remove { object, item, asked } => self.mcp_removed(object, item, asked),
             Stage::Rights { of, next, asked, request } => self.mcp_rights_set(of, next, asked, request),
+            Stage::Rename { of, label, asked, request } => self.mcp_renamed(of, label, asked, request),
+            Stage::Link { root, order } => self.mcp_linked(root, order),
+            Stage::Unlink { prims } => self.mcp_unlinked(prims),
+            Stage::Offer { object, offer } => self.mcp_ask_sale(object, offer).unwrap_or_else(|reason| Next::Done(Err(reason))),
+            Stage::Sale { object, offer, asked } => self.mcp_sold(object, offer, asked),
             Stage::Contents { object, generation } => {
                 if let Some(reason) = self.mcp.contents_errors.remove(&object) {
                     return Next::Done(Err(format!("The contents could not be read: {reason}")));
@@ -854,10 +905,14 @@ impl App {
         let missing: HashSet<Uuid> = self
             .mcp_own_roots()
             .into_iter()
+            .filter(|(index, id)| {
+                let worn = self.world.objects.get(*index).is_some_and(|o| o.is_attachment());
+                !worn || self.mcp_label(*id).is_none()
+            })
             .map(|(_, id)| id)
-            .filter(|id| self.mcp_label(*id).is_none())
             .collect();
         for id in &missing {
+            self.mcp.fresh.remove(id);
             if !self.mcp.ask_names.contains(id) {
                 self.mcp.ask_names.push_back(*id);
             }
@@ -868,13 +923,6 @@ impl App {
     fn mcp_objects(&self, arguments: &Value) -> ToolResult {
         let query = text(arguments, "query")?.trim().to_lowercase();
         let objects = &self.world.objects;
-        let mut prims: HashMap<usize, Vec<Uuid>> = HashMap::new();
-        for (index, o) in objects.iter() {
-            let root = crate::build::root_of(&self.world, index);
-            if root != index && o.pcode == aurora_prim::params::LL_PCODE_VOLUME {
-                prims.entry(root).or_default().push(o.full_id);
-            }
-        }
         let mut rows: Vec<(String, Value)> = Vec::new();
         for (index, id) in self.mcp_own_roots() {
             let Some(o) = objects.get(index) else { continue };
@@ -887,12 +935,13 @@ impl App {
                 "object_id": id,
                 "name": known.map(|(name, _)| name),
                 "worn_item_id": o.attachment_item_id(),
-                "next_owner": self.mcp.next_owner.get(&id).copied().map(rights),
+                "next_owner": self.mcp.known.get(&id).map(|known| rights(known.next_owner_mask)),
+                "sale": self.mcp.known.get(&id).map(|known| sale(known.offer)),
                 "description": description,
                 "worn": o.is_attachment(),
                 "can_modify": self.build.can_modify(&self.world, index),
                 "position": o.position.to_array(),
-                "child_prims": prims.remove(&index).unwrap_or_default(),
+                "child_prims": self.mcp_children(index),
             });
             rows.push((name.to_lowercase(), row));
         }
@@ -1111,7 +1160,7 @@ impl App {
                 if self.world.objects.get(index).is_some_and(|o| o.is_attachment()) {
                     return Err("That object is worn: change its inventory item instead.".into());
                 }
-                let before = self.mcp.next_owner.get(&object).copied();
+                let before = self.mcp.known.get(&object).map(|known| known.next_owner_mask);
                 (format!("Objeto: {}", self.mcp_object_name(object)), before, perm::UNRESTRICTED)
             }
             RightsOf::Content { object, item } => {
@@ -1168,6 +1217,9 @@ impl App {
                 }))
             }
             Action::Rights { of, next } => self.mcp_set_rights(of, next),
+            Action::Link { root, others } => self.mcp_do_link(root, others),
+            Action::Unlink { object } => self.mcp_do_unlink(object),
+            Action::Sale { object, offer } => self.mcp_do_sale(object, offer),
         }
     }
 
@@ -1203,7 +1255,7 @@ impl App {
                 let index = self.mcp_object_allowed(object)?;
                 let o = self.world.objects.get(index).ok_or("The object is gone.")?;
                 let (handle, local_id) = (o.key.region, o.key.local_id);
-                self.mcp.next_owner.remove(&object);
+                self.mcp.known.remove(&object);
                 for (set, mask) in [(true, next), (false, perm::UNRESTRICTED & !next)] {
                     if mask != 0 {
                         self.send(NetCommand::Build(BuildCmd::SetPermissions {
@@ -1259,7 +1311,7 @@ impl App {
         let again = asked.elapsed() > LIST_AGAIN;
         let (known, reply) = match of {
             RightsOf::Object(object) => {
-                let known = self.mcp.next_owner.get(&object).copied();
+                let known = self.mcp.known.get(&object).map(|known| known.next_owner_mask);
                 if again && let Some(handle) = self.mcp_region_of(object) {
                     self.send(NetCommand::RequestObjectProperties { handle, object });
                 }
@@ -1275,18 +1327,10 @@ impl App {
                 (known, json!({ "object_id": object, "item_id": item }))
             }
             RightsOf::Item(item) => {
-                match self.mcp.answers.remove(&request) {
-                    Some(Answer::Edited(result)) => match *result {
-                        Ok(reply) => {
-                            self.world.inventory.remove(&reply.removed);
-                            self.world.inventory.apply(reply.contents);
-                        }
-                        Err(reason) => return Next::Done(Err(format!("The permissions were not changed: {reason}"))),
-                    },
-                    _ if self.mcp.issued.contains(&request) => {
-                        return Next::Wait(Stage::Rights { of, next, asked, request });
-                    }
-                    _ => {}
+                match self.mcp_inventory_edited(request) {
+                    Ok(true) => {}
+                    Ok(false) => return Next::Wait(Stage::Rights { of, next, asked, request }),
+                    Err(reason) => return Next::Done(Err(format!("The permissions were not changed: {reason}"))),
                 }
                 if again {
                     let owner = self.world.agent_id;
@@ -1303,6 +1347,15 @@ impl App {
         }
         let asked = if again { Instant::now() } else { asked };
         Next::Wait(Stage::Rights { of, next, asked, request })
+    }
+
+    fn mcp_inventory_edited(&mut self, request: Uuid) -> Result<bool, String> {
+        if let Some(Answer::Edited(result)) = self.mcp.answers.remove(&request) {
+            let reply = (*result)?;
+            self.world.inventory.remove(&reply.removed);
+            self.world.inventory.apply(reply.contents);
+        }
+        Ok(!self.mcp.issued.contains(&request))
     }
 
     pub(super) fn show_mcp(&mut self, ctx: &egui::Context, p: &Palette) {
