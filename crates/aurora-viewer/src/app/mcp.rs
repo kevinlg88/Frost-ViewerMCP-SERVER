@@ -516,6 +516,9 @@ impl App {
         if tool == tools::STATUS {
             return Next::Done(Ok(self.mcp_status()));
         }
+        if tool == tools::CLOSE {
+            return Next::Done(self.mcp_close());
+        }
         if !self.in_world() || self.world.agent_id.is_nil() {
             return Next::Done(Err("Nobody is logged in to Second Life in this viewer.".into()));
         }
@@ -706,6 +709,17 @@ impl App {
                 }),
             },
         }
+    }
+
+    fn mcp_close(&mut self) -> ToolResult {
+        if !self.mcp.pending.is_empty() {
+            return Err("Another action is still running: wait for it before closing.".into());
+        }
+        self.confirm_exit(ui::exit::Action::Quit);
+        if self.exit_prompt.quitting() {
+            return Ok(json!({ "closing": true }));
+        }
+        Err("Something open in the viewer is not saved, so it stays open. Ask the user to save or discard it.".into())
     }
 
     fn mcp_region_of(&self, object: Uuid) -> Option<u64> {

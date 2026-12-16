@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 pub const STATUS: &str = "viewer_status";
+pub const CLOSE: &str = "viewer_close";
 pub const INVENTORY_SEARCH: &str = "inventory_search";
 pub const INVENTORY_LIST: &str = "inventory_list";
 pub const OBJECT_LIST: &str = "object_list";
@@ -15,6 +16,7 @@ pub const SCRIPT_CREATE: &str = "script_create";
 
 const ALL: &[&str] = &[
     STATUS,
+    CLOSE,
     INVENTORY_SEARCH,
     INVENTORY_LIST,
     OBJECT_LIST,
@@ -42,6 +44,14 @@ pub fn list() -> Vec<Value> {
             STATUS,
             "Who is logged in, the current region and how much of the inventory is loaded.",
             true,
+            json!({}),
+            &[],
+        ),
+        tool(
+            CLOSE,
+            "Log out and close the viewer, saving its settings as usual. Tell the user first: it ends their session. \
+             Refused while something open in the viewer is not saved.",
+            false,
             json!({}),
             &[],
         ),
