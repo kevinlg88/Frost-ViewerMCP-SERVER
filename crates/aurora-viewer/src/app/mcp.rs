@@ -80,6 +80,8 @@ enum Stage {
         target: ScriptTarget,
         md5: String,
         backup: Option<String>,
+        running: bool,
+        compile: CompileTarget,
     },
 }
 
@@ -139,6 +141,7 @@ pub(super) struct Mcp {
     answers: HashMap<Uuid, Answer>,
     contents_errors: HashMap<Uuid, String>,
     running: HashMap<(Uuid, Uuid), Running>,
+    before_error: HashMap<ScriptTarget, (bool, CompileTarget)>,
     names: HashMap<Uuid, (String, String)>,
     ask_names: VecDeque<Uuid>,
 }
@@ -249,6 +252,19 @@ fn type_filter(arguments: &Value) -> Result<Option<i32>, String> {
 
 fn contains(haystack: &str, lowercase_needle: &str) -> bool {
     haystack.to_lowercase().contains(lowercase_needle)
+}
+
+fn compile_target(arguments: &Value) -> Result<Option<CompileTarget>, String> {
+    use CompileTarget::{Lsl2, LslLuau, Luau, Mono};
+    let name = text(arguments, "compile_for")?;
+    if name.is_empty() {
+        return Ok(None);
+    }
+    [Lsl2, Mono, Luau, LslLuau]
+        .into_iter()
+        .find(|target| target.name() == name)
+        .map(Some)
+        .ok_or_else(|| format!("Unknown compile target: {name}"))
 }
 
 fn check_label(label: &str, name: &str, most: usize) -> Result<(), String> {
@@ -546,6 +562,12 @@ impl App {
                 };
                 let running = self.mcp.running.get(&(target.object, target.item)).copied();
                 if let (Some(experience), Some((running, compile))) = (experience, running) {
+                    let (running, compile) = match self.mcp.before_error.get(&target) {
+                        Some((running, compile)) => (*running, Some(*compile)),
+                        None => (running, compile),
+                    };
+                    let running = arguments["running"].as_bool().unwrap_or(running);
+                    let compile = compile_target(arguments).ok().flatten().or(compile);
                     self.mcp_upload(target, source, Some(backup), running, compile, experience)
                         .unwrap_or_else(|reason| Next::Done(Err(reason)))
                 } else {
@@ -578,8 +600,22 @@ impl App {
                 target,
                 md5,
                 backup,
+                running,
+                compile,
             } => match self.mcp.answers.remove(&request) {
-                Some(Answer::Saved(Ok(saved))) => Next::Done(Ok(self.mcp_saved(target, &saved, &md5, backup.as_deref()))),
+                Some(Answer::Saved(Ok(saved))) => {
+                    let mut reply = self.mcp_saved(target, &saved, &md5, backup.as_deref());
+                    if !target.object.is_nil() {
+                        if saved.compiled {
+                            self.mcp.before_error.remove(&target);
+                        } else {
+                            self.mcp.before_error.insert(target, (running, compile));
+                        }
+                        reply["running"] = json!(running && saved.compiled);
+                        reply["compiled_for"] = json!(compile.name());
+                    }
+                    Next::Done(Ok(reply))
+                }
                 Some(Answer::Saved(Err(reason))) => Next::Done(Err(format!(
                     "The save failed: {reason}. Read the script again before retrying.{}",
                     backup.map(|path| format!(" Previous source: {path}")).unwrap_or_default()
@@ -589,6 +625,8 @@ impl App {
                     target,
                     md5,
                     backup,
+                    running,
+                    compile,
                 }),
             },
         }
@@ -1027,6 +1065,7 @@ impl App {
         if expected.len() != 32 {
             return Err("expected_md5 is missing: call script_read first.".into());
         }
+        compile_target(arguments)?;
         let (target, info) = self.mcp_target(arguments)?;
         if !info.can_edit {
             return Err(format!("No permission to change the script {}.", info.name));
@@ -1098,12 +1137,13 @@ impl App {
         self.mcp_not_in_use(target, &info.name)?;
         let request = self.mcp.issue();
         let md5 = md5_of(&source);
+        let compile = compile.unwrap_or_else(|| CompileTarget::for_item(info.flags));
         self.send(NetCommand::SaveScript {
             request,
             target,
             handle: info.handle,
             options: ScriptOptions {
-                compile: compile.unwrap_or_else(|| CompileTarget::for_item(info.flags)),
+                compile,
                 running,
                 experience,
             },
@@ -1114,6 +1154,8 @@ impl App {
             target,
             md5,
             backup,
+            running,
+            compile,
         }))
     }
 
@@ -1207,6 +1249,9 @@ mod tests {
         assert_eq!(limit(&json!({ "limit": 9999 })), 500);
         assert_eq!(type_filter(&json!({ "type": "script" })), Ok(Some(10)));
         assert!(type_filter(&json!({ "type": "gold" })).is_err());
+        assert_eq!(compile_target(&json!({ "compile_for": "mono" })), Ok(Some(CompileTarget::Mono)));
+        assert_eq!(compile_target(&json!({})), Ok(None));
+        assert!(compile_target(&json!({ "compile_for": "java" })).is_err());
         assert!(check_label("a|b", "name", 63).is_err());
         assert!(check_label(&"é".repeat(32), "name", 63).is_err());
         assert!(check_source(" \n").is_err());

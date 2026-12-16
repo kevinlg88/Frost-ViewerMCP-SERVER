@@ -108,9 +108,12 @@ pub fn list() -> Vec<Value> {
         tool(
             SCRIPT_SAVE,
             "Replace a script's source and compile it. Refused when the script changed since expected_md5. \
-             The previous source is backed up to a local file first. Returns the compiler's errors.",
+             The previous source is backed up to a local file first. Returns the compiler's errors. \
+             Inside a prim, the script keeps running (or stopped) and its compile target, also across a save that did not compile.",
             false,
             json!({
+                "running": { "type": "boolean", "description": "Inside a prim: start or stop it, instead of keeping its state" },
+                "compile_for": { "type": "string", "enum": ["mono", "lsl2", "luau", "lsl-luau"], "description": "Inside a prim: change the compile target, instead of keeping it" },
                 "item_id": id("The script"),
                 "object_id": id(object),
                 "source": text("The whole new source"),
