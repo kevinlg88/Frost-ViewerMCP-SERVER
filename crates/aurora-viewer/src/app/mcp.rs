@@ -1,0 +1,1017 @@
+use super::*;
+use crate::ui::context::flags::OBJECT_YOU_OWNER;
+use crate::world::inventory::{FetchState, actions as rules};
+use aurora_mcp::{Call, Server, ToolResult, tools};
+use aurora_net::build::{BuildCmd, TaskItem, perm};
+use aurora_net::inventory::InvItem;
+use aurora_net::scripts::{CompileTarget, MAX_SOURCE, ScriptOptions, ScriptSaved, ScriptTarget};
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+const SCRIPTS_FOLDER: i32 = 10;
+const TRASH_FOLDER: i32 = 14;
+const DEADLINE: Duration = Duration::from_secs(75);
+const NAMES_DEADLINE: Duration = Duration::from_secs(6);
+const CONTENTS_DEADLINE: Duration = Duration::from_secs(20);
+const RUNNING_DEADLINE: Duration = Duration::from_secs(15);
+const RESTART: Duration = Duration::from_secs(5);
+const NAMES_PER_FRAME: usize = 10;
+const NAMES_KEPT: usize = 10_000;
+const PREPROCESSED: &str = "//start_unprocessed_text";
+
+type Running = (bool, Option<CompileTarget>);
+
+enum Answer {
+    Loaded(Result<String, String>),
+    Saved(Result<ScriptSaved, String>),
+    Experience(Result<Uuid, String>),
+    Created(Box<Result<InvItem, String>>),
+}
+
+enum Stage {
+    Names {
+        missing: HashSet<Uuid>,
+    },
+    Contents {
+        object: Uuid,
+        generation: u64,
+    },
+    Read {
+        request: Uuid,
+        target: ScriptTarget,
+    },
+    Check {
+        request: Uuid,
+        target: ScriptTarget,
+        source: String,
+        expected: String,
+    },
+    Prepare {
+        request: Uuid,
+        target: ScriptTarget,
+        source: String,
+        backup: String,
+        experience: Option<Uuid>,
+    },
+    Create {
+        request: Uuid,
+        source: String,
+    },
+    Save {
+        request: Uuid,
+        target: ScriptTarget,
+        md5: String,
+        backup: Option<String>,
+    },
+}
+
+impl Stage {
+    fn writes_to(&self) -> Option<ScriptTarget> {
+        match self {
+            Stage::Check { target, .. } | Stage::Prepare { target, .. } | Stage::Save { target, .. } => Some(*target),
+            _ => None,
+        }
+    }
+
+    fn limit(&self) -> Duration {
+        match self {
+            Stage::Names { .. } => NAMES_DEADLINE,
+            Stage::Contents { .. } => CONTENTS_DEADLINE,
+            Stage::Prepare { .. } => RUNNING_DEADLINE,
+            _ => DEADLINE,
+        }
+    }
+
+    fn late(&self) -> &'static str {
+        match self {
+            Stage::Contents { .. } => "The region did not send the object's contents in time.",
+            Stage::Prepare { .. } => "The region did not say whether the script runs or which experience it uses. Nothing was saved.",
+            Stage::Create { .. } => {
+                "The region did not confirm the new script in time. Look for it in the folder before creating it again."
+            }
+            Stage::Save { .. } => "The save was not confirmed in time. Read the script again before retrying.",
+            _ => "Second Life did not answer in time. Nothing was changed.",
+        }
+    }
+}
+
+struct Pending {
+    call: Call,
+    since: Instant,
+    stage: Stage,
+}
+
+enum Next {
+    Wait(Stage),
+    Enter(Stage),
+    Done(ToolResult),
+}
+
+#[derive(Default)]
+pub(super) struct Mcp {
+    server: Option<Server>,
+    retry_at: Option<Instant>,
+    failure_logged: bool,
+    pending: Vec<Pending>,
+    issued: HashSet<Uuid>,
+    answers: HashMap<Uuid, Answer>,
+    contents_errors: HashMap<Uuid, String>,
+    running: HashMap<(Uuid, Uuid), Running>,
+    names: HashMap<Uuid, (String, String)>,
+    ask_names: VecDeque<Uuid>,
+}
+
+impl Mcp {
+    fn issue(&mut self) -> Uuid {
+        let request = Uuid::new_v4();
+        self.issued.insert(request);
+        request
+    }
+}
+
+fn data_folder() -> Option<PathBuf> {
+    directories::UserDirs::new().map(|d| d.home_dir().join(".frost-viewer"))
+}
+
+fn configured_port(demo: bool) -> Option<u16> {
+    if std::env::var("FROST_MCP").is_ok_and(|v| v == "0") {
+        return None;
+    }
+    let chosen = std::env::var("FROST_MCP_PORT").ok().and_then(|v| v.parse().ok());
+    chosen.or((!demo).then_some(aurora_mcp::DEFAULT_PORT))
+}
+
+fn text<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, String> {
+    match &arguments[name] {
+        Value::Null => Ok(""),
+        Value::String(value) => Ok(value),
+        _ => Err(format!("{name} must be a string.")),
+    }
+}
+
+fn optional_id(arguments: &Value, name: &str) -> Result<Option<Uuid>, String> {
+    let value = text(arguments, name)?;
+    if value.is_empty() {
+        return Ok(None);
+    }
+    Uuid::parse_str(value).map(Some).map_err(|_| format!("{name} is not a valid id."))
+}
+
+fn required_id(arguments: &Value, name: &str) -> Result<Uuid, String> {
+    optional_id(arguments, name)?
+        .filter(|id| !id.is_nil())
+        .ok_or_else(|| format!("{name} is missing."))
+}
+
+fn limit(arguments: &Value) -> usize {
+    arguments["limit"].as_u64().unwrap_or(100).clamp(1, 500) as usize
+}
+
+fn md5_of(source: &str) -> String {
+    format!("{:x}", md5::compute(source.as_bytes()))
+}
+
+fn rights(mask: u32) -> Value {
+    json!({
+        "copy": mask & perm::COPY != 0,
+        "modify": mask & perm::MODIFY != 0,
+        "transfer": mask & perm::TRANSFER != 0,
+    })
+}
+
+const TYPES: &[(i32, &str)] = &[
+    (0, "texture"),
+    (1, "sound"),
+    (2, "callcard"),
+    (3, "landmark"),
+    (5, "clothing"),
+    (6, "object"),
+    (7, "notecard"),
+    (10, "script"),
+    (13, "bodypart"),
+    (20, "animation"),
+    (21, "gesture"),
+    (24, "link"),
+    (25, "folder_link"),
+    (49, "mesh"),
+    (56, "settings"),
+    (57, "material"),
+];
+
+fn type_name(kind: i32) -> &'static str {
+    TYPES.iter().find(|(id, _)| *id == kind).map_or("other", |(_, name)| name)
+}
+
+fn type_filter(arguments: &Value) -> Result<Option<i32>, String> {
+    let name = text(arguments, "type")?;
+    if name.is_empty() {
+        return Ok(None);
+    }
+    TYPES
+        .iter()
+        .find(|(_, known)| *known == name)
+        .map(|(id, _)| Some(*id))
+        .ok_or_else(|| format!("Unknown type: {name}"))
+}
+
+fn contains(haystack: &str, lowercase_needle: &str) -> bool {
+    haystack.to_lowercase().contains(lowercase_needle)
+}
+
+fn check_label(label: &str, name: &str, most: usize) -> Result<(), String> {
+    if label.len() > most {
+        return Err(format!("{name} is longer than {most} bytes."));
+    }
+    if label.chars().any(|c| c.is_control() || c == '|') {
+        return Err(format!("{name} has a character Second Life refuses (a line break or |)."));
+    }
+    Ok(())
+}
+
+fn check_source(source: &str) -> Result<(), String> {
+    if source.trim().is_empty() {
+        return Err("source is empty.".into());
+    }
+    if source.len() > MAX_SOURCE {
+        return Err("source is too large.".into());
+    }
+    if source.contains('\0') {
+        return Err("source has a NUL character.".into());
+    }
+    Ok(())
+}
+
+fn write_backup(folder: &Path, name: &str, target: ScriptTarget, source: &str) -> std::io::Result<String> {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(60)
+        .collect();
+    let folder = folder.join("backups");
+    std::fs::create_dir_all(&folder)?;
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S%.3f");
+    let item = target.item.simple().to_string();
+    let path = folder.join(format!("{} {} {stamp}.lsl", safe.trim(), &item[..8]));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+    std::io::Write::write_all(&mut file, source.as_bytes())?;
+    file.sync_all()?;
+    Ok(path.display().to_string())
+}
+
+fn task_item(item: &TaskItem, running: Option<&Running>) -> Value {
+    let mut value = json!({
+        "item_id": item.item_id,
+        "name": item.name,
+        "description": item.description,
+        "type": type_name(item.asset_type.into()),
+        "creator_id": item.creator_id,
+        "permissions": rights(item.owner_mask),
+        "next_owner": rights(item.next_owner_mask),
+    });
+    if let Some((running, compile)) = running {
+        value["running"] = json!(running);
+        value["compiled_for"] = json!(compile.map(CompileTarget::name));
+    }
+    value
+}
+
+impl App {
+    pub(super) fn mcp_event(&mut self, ev: &NetEvent) -> bool {
+        if self.mcp.server.is_none() {
+            return false;
+        }
+        let (request, answer) = match ev {
+            NetEvent::ScriptLoaded { request, result, .. } if self.mcp.issued.contains(request) => {
+                (*request, Answer::Loaded(result.clone()))
+            }
+            NetEvent::ScriptSaved { request, result, .. } if self.mcp.issued.contains(request) => (*request, Answer::Saved(result.clone())),
+            NetEvent::ScriptExperiences { request, result, .. } if self.mcp.issued.contains(request) => {
+                (*request, Answer::Experience(result.associated.clone()))
+            }
+            NetEvent::InventoryContentSaved { request, result, .. } if self.mcp.issued.contains(request) => {
+                (*request, Answer::Created(Box::new(result.clone())))
+            }
+            NetEvent::TaskInventory {
+                object,
+                result: Err(reason),
+                ..
+            } => {
+                self.mcp.contents_errors.insert(*object, reason.clone());
+                return false;
+            }
+            NetEvent::ScriptRunning {
+                object_id,
+                item_id,
+                running,
+                compile,
+            } => {
+                self.mcp.running.insert((*object_id, *item_id), (*running, *compile));
+                return false;
+            }
+            NetEvent::ObjectProperties(list) => {
+                if self.mcp.names.len() > NAMES_KEPT {
+                    self.mcp.names.clear();
+                }
+                for p in list {
+                    self.mcp.names.insert(p.object_id, (p.name.clone(), p.description.clone()));
+                }
+                return false;
+            }
+            _ => return false,
+        };
+        self.mcp.issued.remove(&request);
+        self.mcp.answers.insert(request, answer);
+        true
+    }
+
+    pub(super) fn update_mcp(&mut self) {
+        self.keep_mcp_server();
+        while let Some(call) = self.mcp.server.as_ref().and_then(Server::next_call) {
+            match self.mcp_call(&call.tool, &call.arguments) {
+                Next::Done(result) => call.finish(result),
+                Next::Wait(stage) | Next::Enter(stage) => self.mcp.pending.push(Pending {
+                    call,
+                    since: Instant::now(),
+                    stage,
+                }),
+            }
+        }
+        for _ in 0..NAMES_PER_FRAME {
+            let Some(object) = self.mcp.ask_names.pop_front() else { break };
+            if let Some(handle) = self.mcp_region_of(object) {
+                self.send(NetCommand::RequestObjectProperties { handle, object });
+            }
+        }
+        for index in (0..self.mcp.pending.len()).rev() {
+            let Pending { call, since, stage } = self.mcp.pending.remove(index);
+            let next = if !self.in_world() {
+                Next::Done(Err("The session ended before the answer came.".into()))
+            } else if since.elapsed() > stage.limit() {
+                self.mcp_late(stage, &call.arguments)
+            } else {
+                self.mcp_advance(stage, &call.arguments)
+            };
+            let (since, stage) = match next {
+                Next::Done(result) => {
+                    call.finish(result);
+                    continue;
+                }
+                Next::Wait(stage) => (since, stage),
+                Next::Enter(stage) => (Instant::now(), stage),
+            };
+            self.mcp.pending.insert(index, Pending { call, since, stage });
+        }
+        if self.mcp.pending.is_empty() {
+            self.mcp.answers.clear();
+            self.mcp.contents_errors.clear();
+        }
+    }
+
+    fn keep_mcp_server(&mut self) {
+        let now = Instant::now();
+        if self.mcp.server.is_some() || self.mcp.retry_at.is_some_and(|at| now < at) {
+            return;
+        }
+        self.mcp.retry_at = Some(now + RESTART);
+        let (Some(port), Some(folder)) = (configured_port(self.demo), data_folder()) else {
+            return;
+        };
+        match aurora_mcp::load_or_create_token(&folder.join("token")).and_then(|token| Server::start(port, token)) {
+            Ok(server) => {
+                log::info!("mcp: listening on 127.0.0.1:{}", server.port());
+                self.mcp.server = Some(server);
+                self.mcp.failure_logged = false;
+            }
+            Err(error) if !self.mcp.failure_logged => {
+                log::warn!("mcp: not started on port {port}: {error}");
+                self.mcp.failure_logged = true;
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn mcp_call(&mut self, tool: &str, arguments: &Value) -> Next {
+        if tool == tools::STATUS {
+            return Next::Done(Ok(self.mcp_status()));
+        }
+        if !self.in_world() || self.world.agent_id.is_nil() {
+            return Next::Done(Err("Nobody is logged in to Second Life in this viewer.".into()));
+        }
+        let result = match tool {
+            tools::INVENTORY_SEARCH => self.mcp_search(arguments).map(|v| Next::Done(Ok(v))),
+            tools::INVENTORY_LIST => self.mcp_folder(arguments).map(|v| Next::Done(Ok(v))),
+            tools::OBJECT_LIST => Ok(self.mcp_ask_names()),
+            tools::OBJECT_CONTENTS => self.mcp_ask_contents(arguments),
+            tools::SCRIPT_READ => self.mcp_read(arguments),
+            tools::SCRIPT_SAVE => self.mcp_save(arguments),
+            tools::SCRIPT_CREATE => self.mcp_create(arguments),
+            _ => Err("Unknown tool.".into()),
+        };
+        result.unwrap_or_else(|reason| Next::Done(Err(reason)))
+    }
+
+    fn mcp_late(&self, stage: Stage, arguments: &Value) -> Next {
+        match stage {
+            Stage::Names { .. } => Next::Done(self.mcp_objects(arguments)),
+            stage => Next::Done(Err(stage.late().into())),
+        }
+    }
+
+    fn mcp_advance(&mut self, stage: Stage, arguments: &Value) -> Next {
+        match stage {
+            Stage::Names { missing } => {
+                if missing.iter().all(|id| self.mcp_label(*id).is_some()) {
+                    Next::Done(self.mcp_objects(arguments))
+                } else {
+                    Next::Wait(Stage::Names { missing })
+                }
+            }
+            Stage::Contents { object, generation } => {
+                if let Some(reason) = self.mcp.contents_errors.remove(&object) {
+                    return Next::Done(Err(format!("The contents could not be read: {reason}")));
+                }
+                let contents = self.build.contents.objects.get(&object);
+                if contents.is_some_and(|inv| !inv.loading && inv.generation != generation) {
+                    Next::Done(self.mcp_contents(object))
+                } else {
+                    Next::Wait(Stage::Contents { object, generation })
+                }
+            }
+            Stage::Read { request, target } => match self.mcp.answers.remove(&request) {
+                Some(Answer::Loaded(Ok(source))) => Next::Done(self.mcp_script(target, &source)),
+                Some(Answer::Loaded(Err(reason))) => Next::Done(Err(format!("The script could not be read: {reason}"))),
+                _ => Next::Wait(Stage::Read { request, target }),
+            },
+            Stage::Check {
+                request,
+                target,
+                source,
+                expected,
+            } => match self.mcp.answers.remove(&request) {
+                Some(Answer::Loaded(Ok(current))) => self
+                    .mcp_checked(target, source, &expected, &current)
+                    .unwrap_or_else(|reason| Next::Done(Err(reason))),
+                Some(Answer::Loaded(Err(reason))) => {
+                    Next::Done(Err(format!("The current source could not be read, so nothing was saved: {reason}")))
+                }
+                _ => Next::Wait(Stage::Check {
+                    request,
+                    target,
+                    source,
+                    expected,
+                }),
+            },
+            Stage::Prepare {
+                request,
+                target,
+                source,
+                backup,
+                experience,
+            } => {
+                let experience = match self.mcp.answers.remove(&request) {
+                    Some(Answer::Experience(Ok(id))) => Some(id),
+                    Some(Answer::Experience(Err(reason))) => {
+                        return Next::Done(Err(format!(
+                            "The script's experience could not be read, and saving would drop it. Nothing was saved: {reason}"
+                        )));
+                    }
+                    _ => experience,
+                };
+                let running = self.mcp.running.get(&(target.object, target.item)).copied();
+                if let (Some(experience), Some((running, compile))) = (experience, running) {
+                    self.mcp_upload(target, source, Some(backup), running, compile, experience)
+                        .unwrap_or_else(|reason| Next::Done(Err(reason)))
+                } else {
+                    Next::Wait(Stage::Prepare {
+                        request,
+                        target,
+                        source,
+                        backup,
+                        experience,
+                    })
+                }
+            }
+            Stage::Create { request, source } => match self.mcp.answers.remove(&request) {
+                Some(Answer::Created(result)) => match *result {
+                    Ok(item) => {
+                        let target = ScriptTarget {
+                            object: Uuid::nil(),
+                            item: item.id,
+                        };
+                        self.world.inventory.add_items(vec![item]);
+                        self.mcp_upload(target, source, None, false, None, Uuid::nil())
+                            .unwrap_or_else(|reason| Next::Done(Err(format!("The script {} was created, but: {reason}", target.item))))
+                    }
+                    Err(reason) => Next::Done(Err(format!("The script could not be created: {reason}"))),
+                },
+                _ => Next::Wait(Stage::Create { request, source }),
+            },
+            Stage::Save {
+                request,
+                target,
+                md5,
+                backup,
+            } => match self.mcp.answers.remove(&request) {
+                Some(Answer::Saved(Ok(saved))) => Next::Done(Ok(self.mcp_saved(target, &saved, &md5, backup.as_deref()))),
+                Some(Answer::Saved(Err(reason))) => Next::Done(Err(format!(
+                    "The save failed: {reason}. Read the script again before retrying.{}",
+                    backup.map(|path| format!(" Previous source: {path}")).unwrap_or_default()
+                ))),
+                _ => Next::Wait(Stage::Save {
+                    request,
+                    target,
+                    md5,
+                    backup,
+                }),
+            },
+        }
+    }
+
+    fn mcp_region_of(&self, object: Uuid) -> Option<u64> {
+        let index = self.world.objects.index_of_uuid(&object)?;
+        self.world.objects.get(index).map(|o| o.key.region)
+    }
+
+    fn mcp_status(&self) -> Value {
+        if !self.in_world() || self.world.agent_id.is_nil() {
+            return json!({ "logged_in": false });
+        }
+        let inventory = &self.world.inventory;
+        let own: Vec<_> = inventory.folders.values().filter(|f| !f.library).collect();
+        json!({
+            "logged_in": true,
+            "agent": self.world.login.as_ref().map(|l| crate::editor_sync::agent_name(&l.first_name, &l.last_name)),
+            "agent_id": self.world.agent_id,
+            "region": self.world.main().map(|r| r.name.clone()),
+            "inventory": {
+                "items": inventory.items.len(),
+                "folders": own.len(),
+                "folders_not_loaded": own.iter().filter(|f| f.state != FetchState::Fetched).count(),
+            },
+        })
+    }
+
+    fn mcp_inventory_allowed(&self) -> Result<(), String> {
+        if self.world.rlva.has("showinv") {
+            return Err("A restriction (RLVa) on the avatar hides the inventory now.".into());
+        }
+        Ok(())
+    }
+
+    fn mcp_path(&self, folder: Uuid) -> String {
+        let inventory = &self.world.inventory;
+        let mut names: Vec<&str> = rules::ancestors(inventory, folder)
+            .filter_map(|id| inventory.folders.get(&id))
+            .map(|f| f.info.name.as_str())
+            .collect();
+        names.reverse();
+        names.join("/")
+    }
+
+    fn mcp_item(&self, item: &InvItem) -> Value {
+        json!({
+            "item_id": item.id,
+            "name": item.name,
+            "description": item.desc,
+            "type": type_name(item.asset_type),
+            "folder_id": item.parent,
+            "path": self.mcp_path(item.parent),
+            "permissions": rights(rules::held(&self.world.inventory, item)),
+            "next_owner": rights(item.next_owner_mask),
+        })
+    }
+
+    fn mcp_search(&self, arguments: &Value) -> ToolResult {
+        self.mcp_inventory_allowed()?;
+        let query = text(arguments, "query")?.trim().to_lowercase();
+        let kind = type_filter(arguments)?;
+        let folder = optional_id(arguments, "folder_id")?;
+        let inventory = &self.world.inventory;
+        if folder.is_some_and(|id| !inventory.folders.contains_key(&id)) {
+            return Err("There is no such folder.".into());
+        }
+        let library = inventory.lib_root;
+        let mut found: Vec<&InvItem> = inventory
+            .items
+            .values()
+            .filter(|item| kind.is_none_or(|kind| item.asset_type == kind))
+            .filter(|item| contains(&item.name, &query) || contains(&item.desc, &query))
+            .filter(|item| match folder {
+                Some(folder) => rules::under(inventory, item.id, folder),
+                None => library.is_nil() || !rules::under(inventory, item.id, library),
+            })
+            .collect();
+        found.sort_by_cached_key(|item| (item.name.to_lowercase(), item.id));
+        let items: Vec<Value> = found.iter().take(limit(arguments)).map(|item| self.mcp_item(item)).collect();
+        Ok(json!({ "total": found.len(), "returned": items.len(), "items": items }))
+    }
+
+    fn mcp_folder(&mut self, arguments: &Value) -> ToolResult {
+        self.mcp_inventory_allowed()?;
+        let id = optional_id(arguments, "folder_id")?.unwrap_or(self.world.inventory.root);
+        self.world.inventory.request(id);
+        let inventory = &self.world.inventory;
+        let folder = inventory.folders.get(&id).ok_or("There is no such folder.")?;
+        let mut folders: Vec<_> = folder.children.iter().filter_map(|child| inventory.folders.get(child)).collect();
+        folders.sort_by_cached_key(|f| f.info.name.to_lowercase());
+        let mut items: Vec<_> = folder.items.iter().filter_map(|item| inventory.items.get(item)).collect();
+        items.sort_by_cached_key(|item| item.name.to_lowercase());
+        let most = limit(arguments);
+        let folder_rows: Vec<Value> = folders
+            .iter()
+            .take(most)
+            .map(|f| json!({ "folder_id": f.info.id, "name": f.info.name }))
+            .collect();
+        let item_rows: Vec<Value> = items.iter().take(most).map(|item| self.mcp_item(item)).collect();
+        Ok(json!({
+            "folder_id": id,
+            "path": self.mcp_path(id),
+            "loaded": folder.state == FetchState::Fetched,
+            "total_folders": folders.len(),
+            "total_items": items.len(),
+            "folders": folder_rows,
+            "items": item_rows,
+        }))
+    }
+
+    fn mcp_own_roots(&self) -> Vec<(usize, Uuid)> {
+        let objects = &self.world.objects;
+        objects
+            .iter()
+            .filter(|(_, o)| o.update_flags & OBJECT_YOU_OWNER != 0 && !o.is_client_preview())
+            .filter(|(_, o)| o.pcode == aurora_prim::params::LL_PCODE_VOLUME)
+            .filter(|(index, _)| crate::build::root_of(&self.world, *index) == *index)
+            .map(|(index, o)| (index, o.full_id))
+            .collect()
+    }
+
+    fn mcp_label(&self, object: Uuid) -> Option<(String, String)> {
+        let worn = || {
+            let index = self.world.objects.index_of_uuid(&object)?;
+            let item = self.world.objects.get(index)?.attachment_item_id()?;
+            let item = self.world.inventory.items.get(&item)?;
+            Some((item.name.clone(), item.desc.clone()))
+        };
+        self.mcp.names.get(&object).cloned().or_else(worn)
+    }
+
+    fn mcp_ask_names(&mut self) -> Next {
+        let missing: HashSet<Uuid> = self
+            .mcp_own_roots()
+            .into_iter()
+            .map(|(_, id)| id)
+            .filter(|id| self.mcp_label(*id).is_none())
+            .collect();
+        for id in &missing {
+            if !self.mcp.ask_names.contains(id) {
+                self.mcp.ask_names.push_back(*id);
+            }
+        }
+        Next::Enter(Stage::Names { missing })
+    }
+
+    fn mcp_objects(&self, arguments: &Value) -> ToolResult {
+        let query = text(arguments, "query")?.trim().to_lowercase();
+        let objects = &self.world.objects;
+        let mut prims: HashMap<usize, Vec<Uuid>> = HashMap::new();
+        for (index, o) in objects.iter() {
+            let root = crate::build::root_of(&self.world, index);
+            if root != index && o.pcode == aurora_prim::params::LL_PCODE_VOLUME {
+                prims.entry(root).or_default().push(o.full_id);
+            }
+        }
+        let mut rows: Vec<(String, Value)> = Vec::new();
+        for (index, id) in self.mcp_own_roots() {
+            let Some(o) = objects.get(index) else { continue };
+            let known = self.mcp_label(id);
+            let (name, description) = known.clone().unwrap_or_default();
+            if !contains(&name, &query) && !contains(&description, &query) {
+                continue;
+            }
+            let row = json!({
+                "object_id": id,
+                "name": known.map(|(name, _)| name),
+                "worn_item_id": o.attachment_item_id(),
+                "description": description,
+                "worn": o.is_attachment(),
+                "can_modify": self.build.can_modify(&self.world, index),
+                "position": o.position.to_array(),
+                "child_prims": prims.remove(&index).unwrap_or_default(),
+            });
+            rows.push((name.to_lowercase(), row));
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        let total = rows.len();
+        let list: Vec<Value> = rows.into_iter().take(limit(arguments)).map(|(_, row)| row).collect();
+        Ok(json!({ "total": total, "returned": list.len(), "objects": list }))
+    }
+
+    fn mcp_object_allowed(&self, object: Uuid) -> Result<usize, String> {
+        let index = self
+            .world
+            .objects
+            .index_of_uuid(&object)
+            .ok_or("That object is not in view. Use object_list to see the ones that are.")?;
+        if self.world.objects.get(index).is_none_or(|o| o.update_flags & OBJECT_YOU_OWNER == 0) {
+            return Err("That object does not belong to the user.".into());
+        }
+        if self.world.rlva_locked_attachment(index) {
+            return Err("A restriction (RLVa) locks that worn object.".into());
+        }
+        Ok(index)
+    }
+
+    fn mcp_ask_contents(&mut self, arguments: &Value) -> Result<Next, String> {
+        let object = required_id(arguments, "object_id")?;
+        let index = self.mcp_object_allowed(object)?;
+        let generation = self.build.contents.objects.get(&object).map_or(0, |inv| inv.generation);
+        self.mcp.contents_errors.remove(&object);
+        self.build.request_contents(&self.world, index, true);
+        self.flush_build();
+        Ok(Next::Enter(Stage::Contents { object, generation }))
+    }
+
+    fn mcp_contents(&self, object: Uuid) -> ToolResult {
+        let contents = &self.build.contents;
+        let inventory = contents.objects.get(&object).ok_or("The contents are gone.")?;
+        let items: Vec<Value> = inventory
+            .items
+            .iter()
+            .filter(|item| !item.is_folder)
+            .map(|item| task_item(item, contents.running.get(&(object, item.item_id))))
+            .collect();
+        Ok(json!({ "object_id": object, "total": items.len(), "items": items }))
+    }
+
+    fn mcp_target(&self, arguments: &Value) -> Result<(ScriptTarget, scripts::ScriptInfo), String> {
+        if self.world.rlva.has("viewscript") {
+            return Err("A restriction (RLVa) on the avatar forbids opening scripts now.".into());
+        }
+        let target = ScriptTarget {
+            object: optional_id(arguments, "object_id")?.unwrap_or_default(),
+            item: required_id(arguments, "item_id")?,
+        };
+        if !target.object.is_nil() {
+            self.mcp_object_allowed(target.object)?;
+        }
+        let info = self.script_info(target).ok_or(if target.object.is_nil() {
+            "There is no such script in the inventory. A link is not a script: use the original."
+        } else {
+            "There is no such script known in that prim. Call object_contents on it first."
+        })?;
+        if !info.can_read {
+            return Err(format!(
+                "No permission to read the script {} (it needs copy and modify).",
+                info.name
+            ));
+        }
+        Ok((target, info))
+    }
+
+    fn mcp_load(&mut self, target: ScriptTarget, info: &scripts::ScriptInfo, stage: impl FnOnce(Uuid) -> Stage) -> Next {
+        let request = self.mcp.issue();
+        self.send(NetCommand::LoadScript {
+            request,
+            target,
+            handle: info.handle,
+            owner: info.owner,
+            asset: info.asset,
+        });
+        Next::Enter(stage(request))
+    }
+
+    fn mcp_read(&mut self, arguments: &Value) -> Result<Next, String> {
+        let (target, info) = self.mcp_target(arguments)?;
+        Ok(self.mcp_load(target, &info, |request| Stage::Read { request, target }))
+    }
+
+    fn mcp_script(&self, target: ScriptTarget, source: &str) -> ToolResult {
+        let info = self.script_info(target).ok_or("The script is gone.")?;
+        Ok(json!({
+            "item_id": target.item,
+            "object_id": (!target.object.is_nil()).then_some(target.object),
+            "name": info.name,
+            "can_save": info.can_edit,
+            "md5": md5_of(source),
+            "source": source,
+        }))
+    }
+
+    fn mcp_not_in_use(&self, target: ScriptTarget, name: &str) -> Result<(), String> {
+        if self.script_editors.documents.iter().any(|e| e.target == target) {
+            return Err(format!(
+                "The script {name} is open in the viewer's editor. Ask the user to close it first, so nothing typed there is lost."
+            ));
+        }
+        if self.mcp.pending.iter().any(|p| p.stage.writes_to() == Some(target)) {
+            return Err(format!("The script {name} is already being saved."));
+        }
+        Ok(())
+    }
+
+    fn mcp_save(&mut self, arguments: &Value) -> Result<Next, String> {
+        let source = text(arguments, "source")?.to_owned();
+        check_source(&source)?;
+        let expected = text(arguments, "expected_md5")?.trim().to_lowercase();
+        if expected.len() != 32 {
+            return Err("expected_md5 is missing: call script_read first.".into());
+        }
+        let (target, info) = self.mcp_target(arguments)?;
+        if !info.can_edit {
+            return Err(format!("No permission to change the script {}.", info.name));
+        }
+        self.mcp_not_in_use(target, &info.name)?;
+        Ok(self.mcp_load(target, &info, |request| Stage::Check {
+            request,
+            target,
+            source,
+            expected,
+        }))
+    }
+
+    fn mcp_checked(&mut self, target: ScriptTarget, source: String, expected: &str, current: &str) -> Result<Next, String> {
+        let found = md5_of(current);
+        if found != expected {
+            return Err(format!(
+                "The script changed since it was read (its md5 is now {found}). Nothing was saved: read it again and redo the edit."
+            ));
+        }
+        if current.contains(PREPROCESSED) {
+            return Err(
+                "This script was written with the viewer's preprocessor, and saving it here would break its original text. Nothing was saved: edit it in the viewer."
+                    .into(),
+            );
+        }
+        let info = self.script_info(target).ok_or("The script is gone. Nothing was saved.")?;
+        self.mcp_not_in_use(target, &info.name)?;
+        let folder = data_folder().ok_or("No folder for the backup. Nothing was saved.")?;
+        let backup = write_backup(&folder, &info.name, target, current)
+            .map_err(|error| format!("The backup could not be written, so nothing was saved: {error}"))?;
+        if target.object.is_nil() {
+            return self.mcp_upload(target, source, Some(backup), false, None, Uuid::nil());
+        }
+        let request = self.mcp.issue();
+        self.mcp.running.remove(&(target.object, target.item));
+        self.send(NetCommand::LoadScriptExperiences {
+            request,
+            target,
+            handle: info.handle,
+        });
+        self.send(NetCommand::Build(BuildCmd::GetScriptRunning {
+            handle: info.handle,
+            object_id: target.object,
+            item_id: target.item,
+        }));
+        Ok(Next::Enter(Stage::Prepare {
+            request,
+            target,
+            source,
+            backup,
+            experience: None,
+        }))
+    }
+
+    fn mcp_upload(
+        &mut self,
+        target: ScriptTarget,
+        source: String,
+        backup: Option<String>,
+        running: bool,
+        compile: Option<CompileTarget>,
+        experience: Uuid,
+    ) -> Result<Next, String> {
+        let info = self
+            .script_info(target)
+            .filter(|info| info.can_edit)
+            .ok_or("The script can no longer be changed. Nothing was saved.")?;
+        self.mcp_not_in_use(target, &info.name)?;
+        let request = self.mcp.issue();
+        let md5 = md5_of(&source);
+        self.send(NetCommand::SaveScript {
+            request,
+            target,
+            handle: info.handle,
+            options: ScriptOptions {
+                compile: compile.unwrap_or_else(|| CompileTarget::for_item(info.flags)),
+                running,
+                experience,
+            },
+            source,
+        });
+        Ok(Next::Enter(Stage::Save {
+            request,
+            target,
+            md5,
+            backup,
+        }))
+    }
+
+    fn mcp_saved(&mut self, target: ScriptTarget, saved: &ScriptSaved, md5: &str, backup: Option<&str>) -> Value {
+        let name = self.script_info(target).map(|info| info.name).unwrap_or_default();
+        if target.object.is_nil() {
+            if let Some(mut item) = self.world.inventory.items.get(&target.item).cloned() {
+                item.asset_id = saved.asset;
+                self.world.inventory.add_items(vec![item]);
+            }
+            let owner = self.world.agent_id;
+            self.send(NetCommand::FetchItems {
+                items: vec![target.item],
+                owner,
+            });
+        } else if let Some(index) = self.world.objects.index_of_uuid(&target.object) {
+            self.build.request_contents(&self.world, index, true);
+            self.flush_build();
+        }
+        let action = if backup.is_some() { "salvou" } else { "criou" };
+        let outcome = if saved.compiled { "" } else { ", com erro de compilação" };
+        self.world.notifications.push(
+            crate::world::notifications::Kind::Info,
+            format!("Claude {action} o script {name}{outcome}"),
+            "",
+            crate::world::notifications::Data::None,
+        );
+        json!({
+            "item_id": target.item,
+            "object_id": (!target.object.is_nil()).then_some(target.object),
+            "name": name,
+            "saved": true,
+            "compiled": saved.checked.then_some(saved.compiled),
+            "errors": saved.errors,
+            "md5": md5,
+            "backup_of_previous_source": backup,
+        })
+    }
+
+    fn mcp_create(&mut self, arguments: &Value) -> Result<Next, String> {
+        self.mcp_inventory_allowed()?;
+        let name = text(arguments, "name")?.trim().to_owned();
+        let description = text(arguments, "description")?.trim().to_owned();
+        let source = text(arguments, "source")?.to_owned();
+        if name.is_empty() {
+            return Err("name is missing.".into());
+        }
+        check_label(&name, "name", 63)?;
+        check_label(&description, "description", 127)?;
+        check_source(&source)?;
+        let inventory = &self.world.inventory;
+        let parent = optional_id(arguments, "folder_id")?
+            .or_else(|| inventory.system_folder(SCRIPTS_FOLDER))
+            .ok_or("The Scripts folder was not found: give folder_id.")?;
+        let folder = inventory.folders.get(&parent).ok_or("There is no such folder.")?;
+        if folder.library || inventory.in_folder_type(parent, TRASH_FOLDER) {
+            return Err("A script cannot be created in the Library or in the Trash.".into());
+        }
+        let request = self.mcp.issue();
+        self.send(NetCommand::CreateScriptItem {
+            request,
+            parent,
+            name,
+            description,
+            source: source.clone(),
+        });
+        Ok(Next::Enter(Stage::Create { request, source }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_backup_keeps_the_exact_source_and_stays_in_its_folder() {
+        let folder = std::env::temp_dir().join(format!("frost-mcp-{}", Uuid::new_v4()));
+        let target = ScriptTarget {
+            object: Uuid::nil(),
+            item: Uuid::from_u128(7),
+        };
+        let source = "default { state_entry() { llSay(0, \"olá\"); } }\r\n";
+        let path = write_backup(&folder, "../FROST: Holo?", target, source).expect("backup");
+        let path = Path::new(&path);
+        assert_eq!(path.parent(), Some(folder.join("backups").as_path()));
+        assert_eq!(std::fs::read_to_string(path).expect("read"), source);
+        std::fs::remove_dir_all(&folder).expect("clean up");
+    }
+
+    #[test]
+    fn arguments_are_checked_before_anything_is_sent() {
+        assert!(required_id(&json!({}), "item_id").is_err());
+        assert!(required_id(&json!({ "item_id": Uuid::nil().to_string() }), "item_id").is_err());
+        assert!(optional_id(&json!({ "object_id": "abc" }), "object_id").is_err());
+        assert!(text(&json!({ "query": 3 }), "query").is_err());
+        assert_eq!(limit(&json!({ "limit": 9999 })), 500);
+        assert_eq!(type_filter(&json!({ "type": "script" })), Ok(Some(10)));
+        assert!(type_filter(&json!({ "type": "gold" })).is_err());
+        assert!(check_label("a|b", "name", 63).is_err());
+        assert!(check_label(&"é".repeat(32), "name", 63).is_err());
+        assert!(check_source(" \n").is_err());
+        assert!(check_source("default {}\0").is_err());
+    }
+}

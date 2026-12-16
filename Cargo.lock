@@ -611,6 +611,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora-mcp"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "aurora-media"
 version = "0.1.0"
 dependencies = [
@@ -758,6 +767,7 @@ dependencies = [
  "aurora-editor-sync",
  "aurora-i18n",
  "aurora-llsd",
+ "aurora-mcp",
  "aurora-media",
  "aurora-net",
  "aurora-prim",

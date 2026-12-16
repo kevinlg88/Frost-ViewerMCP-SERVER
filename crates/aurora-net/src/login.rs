@@ -47,7 +47,7 @@ use uuid::Uuid;
 pub const SL_MAIN_GRID: &str = "https://login.agni.lindenlab.com/cgi-bin/login.cgi";
 pub const SL_BETA_GRID: &str = "https://login.aditi.lindenlab.com/cgi-bin/login.cgi";
 
-pub const CHANNEL: &str = "Aurora Viewer";
+pub const CHANNEL: &str = "Frost Viewer";
 
 /// How long one login request may take, from the connection to the last
 /// byte of the reply: LoginSRVTimeout (90 s by default,

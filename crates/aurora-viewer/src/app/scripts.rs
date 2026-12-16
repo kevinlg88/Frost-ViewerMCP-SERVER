@@ -96,15 +96,15 @@ end
 greet("Avatar")
 "#;
 
-struct ScriptInfo {
-    name: String,
-    handle: u64,
-    owner: Uuid,
-    asset: Uuid,
-    can_read: bool,
-    can_edit: bool,
+pub(super) struct ScriptInfo {
+    pub(super) name: String,
+    pub(super) handle: u64,
+    pub(super) owner: Uuid,
+    pub(super) asset: Uuid,
+    pub(super) can_read: bool,
+    pub(super) can_edit: bool,
     /// The item's flags: its low byte is the script language.
-    flags: u32,
+    pub(super) flags: u32,
 }
 
 /// Read and edit rights: copy and modify, or copy alone for the library
@@ -542,7 +542,7 @@ impl App {
         }
     }
 
-    fn script_info(&self, target: ScriptTarget) -> Option<ScriptInfo> {
+    pub(super) fn script_info(&self, target: ScriptTarget) -> Option<ScriptInfo> {
         if target.object.is_nil() {
             let inv = &self.world.inventory;
             let it = inv.items.get(&target.item).filter(|it| it.asset_type == 10)?;

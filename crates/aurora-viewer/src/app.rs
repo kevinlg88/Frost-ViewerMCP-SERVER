@@ -318,6 +318,7 @@ mod login_favorites;
 mod login_start;
 mod lost_textures;
 mod marketplace_listings;
+mod mcp;
 mod media_pack;
 mod money_tracker;
 mod monitor;
@@ -1545,6 +1546,7 @@ pub struct App {
     blender_live: crate::blender_live::Live,
     /// The external script editor sync's server (editor_sync.rs).
     editor_sync: crate::editor_sync::EditorSync,
+    mcp: mcp::Mcp,
     task_transfer: std::collections::VecDeque<ui::inventory::task_drop::PendingTransfer>,
     /// "Copy to inventory" of objects' contents (app/contents_copy.rs).
     contents_copies: contents_copy::ContentsCopies,
@@ -2936,6 +2938,7 @@ impl App {
             imports: Default::default(),
             blender_live: Default::default(),
             editor_sync: Default::default(),
+            mcp: Default::default(),
             task_transfer: Default::default(),
             contents_copies: Default::default(),
             world_edits: Default::default(),
@@ -4491,6 +4494,9 @@ impl App {
     }
 
     fn on_app_event(&mut self, ev: NetEvent) {
+        if self.mcp_event(&ev) {
+            return;
+        }
         if matches!(&ev, NetEvent::AgentMovementComplete { .. })
             && let Some(recovery) = &mut self.follow_recovery
         {
@@ -11992,6 +11998,7 @@ impl App {
         }
         // the external script editor sync
         self.update_editor_sync();
+        self.update_mcp();
         // experiences' details and permissions (questions, profile)
         for c in self.world.experiences.take_commands() {
             self.send(c);
