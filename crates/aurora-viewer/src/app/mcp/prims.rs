@@ -1,10 +1,11 @@
 use super::*;
 use crate::build::edits::FLAGS_PHANTOM;
+use crate::build::geom::{euler_from_rotation, rotation_from_euler};
 use aurora_net::build::TransformUpdate;
 use aurora_prim::VolumeParams;
 use aurora_prim::params::LL_PCODE_PATH_LINE;
 use aurora_prim::te::{BLANK_TEXTURE, TextureEntry, TextureFace, pack_texture_entry};
-use glam::{EulerRot, Quat};
+use glam::Quat;
 
 const SHAPES: &[&str] = &[
     "box",
@@ -106,17 +107,18 @@ fn choice(arguments: &Value, name: &str, among: &[&str]) -> Result<Option<usize>
         .ok_or_else(|| format!("{name} must be one of: {}.", among.join(", ")))
 }
 
-fn from_degrees([x, y, z]: [f32; 3]) -> Quat {
-    Quat::from_euler(EulerRot::ZYX, z.to_radians(), y.to_radians(), x.to_radians())
+fn from_degrees(angles: [f32; 3]) -> Quat {
+    rotation_from_euler(Vec3::from_array(angles.map(f32::to_radians)))
 }
 
 fn to_degrees(rotation: Quat) -> [f64; 3] {
-    let (z, y, x) = rotation.normalize().to_euler(EulerRot::ZYX);
-    [x, y, z].map(|angle| round(angle.to_degrees(), 100.0))
+    euler_from_rotation(rotation.normalize())
+        .to_array()
+        .map(|angle| round(angle.to_degrees(), 100.0))
 }
 
 fn round(value: f32, steps: f64) -> f64 {
-    (f64::from(value) * steps).round() / steps
+    (f64::from(value) * steps).round() / steps + 0.0
 }
 
 fn twist_turn(volume: &VolumeParams) -> f32 {
@@ -464,7 +466,10 @@ impl App {
                     .get(&id)
                     .filter(|item| item.asset_type == 0)
                     .ok_or("There is no such texture in the inventory.")?;
-                if rules::held(inventory, item) & perm::COPY == 0 || item.asset_id.is_nil() {
+                if item.asset_id.is_nil() {
+                    return Err(format!("The viewer does not know the image of {} yet.", item.name));
+                }
+                if rules::held(inventory, item) & perm::COPY == 0 {
                     return Err(format!("{} is no-copy: use it in the viewer.", item.name));
                 }
                 Ok(Some(item.asset_id))
@@ -518,9 +523,9 @@ mod tests {
 
     #[test]
     fn degrees_turn_like_lsl() {
-        let turned = from_degrees([90.0, 0.0, 90.0]);
-        assert!((turned * Vec3::Y).distance(Vec3::Z) < 1e-5);
-        assert!((turned * Vec3::X).distance(Vec3::Y) < 1e-5);
+        let read_in_world = Quat::from_euler(glam::EulerRot::ZYX, 30_f32.to_radians(), 20_f32.to_radians(), 10_f32.to_radians());
+        assert_eq!(to_degrees(read_in_world), [-1.12, 22.24, 28.45]);
+        assert_eq!(to_degrees(from_degrees([0.0, 90.0, 0.0])), [0.0, 90.0, 0.0]);
         assert_eq!(to_degrees(from_degrees([10.0, 20.0, 30.0])), [10.0, 20.0, 30.0]);
     }
 
