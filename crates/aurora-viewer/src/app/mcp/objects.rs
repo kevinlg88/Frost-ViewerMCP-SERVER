@@ -2,6 +2,7 @@ use super::*;
 use crate::text_validation::{Policy, require_edit};
 
 const MAX_PRICE: u64 = 999_999_999;
+const OBJECTS_FOLDER: i32 = 6;
 const MAX_LINKED: usize = 250;
 const SELL: &[&str] = &["no", "original", "copy", "contents"];
 
@@ -99,7 +100,7 @@ fn new_label(arguments: &Value) -> Result<Label, String> {
     Ok(label)
 }
 
-fn id_list(arguments: &Value, name: &str) -> Result<Vec<Uuid>, String> {
+pub(super) fn id_list(arguments: &Value, name: &str) -> Result<Vec<Uuid>, String> {
     let list = arguments[name].as_array().ok_or_else(|| format!("{name} must be a list of ids."))?;
     if list.is_empty() || list.len() > MAX_LINKED {
         return Err(format!("{name} must have from 1 to {MAX_LINKED} ids."));
@@ -290,6 +291,49 @@ impl App {
             asked: if again { Instant::now() } else { asked },
             request,
         })
+    }
+
+    fn mcp_object_items(&self, folder: Uuid) -> Vec<Uuid> {
+        let folder = self.world.inventory.folders.get(&folder);
+        folder.map(|f| f.items.to_vec()).unwrap_or_default()
+    }
+
+    pub(super) fn mcp_take_copy(&mut self, arguments: &Value) -> Result<Next, String> {
+        self.mcp_inventory_allowed()?;
+        let object = required_id(arguments, "object_id")?;
+        let index = self.mcp_rezzed_root(object)?;
+        let flags = self.world.objects.get(index).map_or(0, |o| o.update_flags);
+        if flags & crate::ui::context::flags::OBJECT_COPY == 0 {
+            return Err("That object is no-copy.".into());
+        }
+        if self.mcp.pending.iter().any(|p| matches!(p.stage, Stage::Taken { .. })) {
+            return Err("Another copy is being taken: wait for it.".into());
+        }
+        let folder = self
+            .world
+            .inventory
+            .system_folder(OBJECTS_FOLDER)
+            .ok_or("The Objects folder was not found.")?;
+        let before = self.mcp_object_items(folder).into_iter().collect();
+        let (handle, local_id) = self.mcp_place(index)?;
+        self.send(NetCommand::Build(BuildCmd::DeRez {
+            handle,
+            local_ids: vec![local_id],
+            destination: aurora_net::build::derez::ACQUIRE_TO_AGENT_INVENTORY,
+            destination_id: folder,
+            group_id: self.world.groups.active,
+        }));
+        Ok(Next::Enter(Stage::Taken { before, folder }))
+    }
+
+    pub(super) fn mcp_taken(&mut self, before: HashSet<Uuid>, folder: Uuid) -> Next {
+        let new = self.mcp_object_items(folder).into_iter().find(|id| !before.contains(id));
+        let Some(item) = new.and_then(|id| self.world.inventory.items.get(&id)) else {
+            return Next::Wait(Stage::Taken { before, folder });
+        };
+        let (name, row) = (item.name.clone(), self.mcp_item(item));
+        self.mcp_notice(format!("Claude guardou uma cópia de {name} no inventário"));
+        Next::Done(Ok(row))
     }
 
     fn mcp_linkable(&self, root: Uuid, others: &[Uuid]) -> Result<Vec<usize>, String> {

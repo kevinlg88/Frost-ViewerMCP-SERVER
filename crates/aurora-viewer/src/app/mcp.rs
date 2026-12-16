@@ -10,6 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod market;
 mod objects;
 mod prims;
 use objects::{Known, Label, Offer, sale};
@@ -48,11 +49,29 @@ enum RightsOf {
 }
 
 enum Action {
-    Remove { object: Uuid, item: Uuid },
-    Rights { of: RightsOf, next: u32 },
-    Link { root: Uuid, others: Vec<Uuid> },
-    Unlink { object: Uuid },
-    Sale { object: Uuid, offer: Offer },
+    Remove {
+        object: Uuid,
+        item: Uuid,
+    },
+    Rights {
+        of: RightsOf,
+        next: u32,
+    },
+    Link {
+        root: Uuid,
+        others: Vec<Uuid>,
+    },
+    Unlink {
+        object: Uuid,
+    },
+    Sale {
+        object: Uuid,
+        offer: Offer,
+    },
+    Market {
+        request: aurora_net::slm::SlmRequest,
+        want: market::Want,
+    },
 }
 
 enum Stage {
@@ -72,6 +91,21 @@ enum Stage {
         next: u32,
         asked: Instant,
         request: Uuid,
+    },
+    Listings {
+        after: market::After,
+    },
+    Market {
+        want: market::Want,
+    },
+    ReadBack {
+        at: Instant,
+        want: market::Want,
+    },
+    Package(market::Package),
+    Taken {
+        before: HashSet<Uuid>,
+        folder: Uuid,
     },
     Edit {
         object: Uuid,
@@ -171,6 +205,11 @@ impl Stage {
             Stage::Add { .. }
             | Stage::Remove { .. }
             | Stage::Rights { .. }
+            | Stage::Listings { .. }
+            | Stage::Market { .. }
+            | Stage::ReadBack { .. }
+            | Stage::Package(_)
+            | Stage::Taken { .. }
             | Stage::Edit { .. }
             | Stage::Paint { .. }
             | Stage::Rename { .. }
@@ -191,6 +230,12 @@ impl Stage {
             Stage::Ask { .. } => "The user did not answer the question in the viewer. Nothing was changed.",
             Stage::Remove { .. } => "The region still lists the item, or did not answer. List the contents before retrying.",
             Stage::Rights { .. } => "The new permissions were not confirmed. Check them before retrying.",
+            Stage::Listings { .. } => "The Marketplace did not answer in time. Use marketplace_listings before retrying a change.",
+            Stage::Market { .. } | Stage::ReadBack { .. } => {
+                "The Marketplace did not confirm the change in time. Use marketplace_listings before retrying."
+            }
+            Stage::Package(_) => "The folder was not confirmed in time. Look with marketplace_listings before retrying.",
+            Stage::Taken { .. } => "The copy did not show up in the inventory in time. Search for it before retrying.",
             Stage::Paint { .. } => "The region did not confirm the new look. Check it with object_get before retrying.",
             Stage::Rename { .. } => "The new name was not confirmed. Check it before retrying.",
             Stage::Link { .. } => "The region did not link them all: they may be too far apart. Use object_list before retrying.",
@@ -236,6 +281,8 @@ pub(super) struct Mcp {
     fresh: HashSet<Uuid>,
     verdicts: HashMap<Uuid, bool>,
     known: HashMap<Uuid, Known>,
+    slm_asked: Option<aurora_net::slm::SlmRequest>,
+    slm_reply: Option<aurora_net::slm::SlmReply>,
 }
 
 impl Mcp {
@@ -450,6 +497,9 @@ impl App {
         if self.mcp.server.is_none() {
             return false;
         }
+        if let NetEvent::Slm { request, reply } = ev {
+            return self.mcp_slm_event(request, reply);
+        }
         let (request, answer) = match ev {
             NetEvent::ScriptLoaded { request, result, .. } if self.mcp.issued.contains(request) => {
                 (*request, Answer::Loaded(result.clone()))
@@ -589,6 +639,11 @@ impl App {
             tools::OBJECT_GET => self.mcp_get(arguments).map(|v| Next::Done(Ok(v))),
             tools::OBJECT_EDIT => self.mcp_edit(arguments),
             tools::OBJECT_PAINT => self.mcp_paint(arguments),
+            tools::OBJECT_TAKE_COPY => self.mcp_take_copy(arguments),
+            tools::MARKETPLACE_LISTINGS => self.mcp_market_list(),
+            tools::MARKETPLACE_PACKAGE => self.mcp_package(arguments),
+            tools::MARKETPLACE_CREATE => self.mcp_market_create(arguments),
+            tools::MARKETPLACE_UPDATE => self.mcp_market_update(arguments),
             tools::OBJECT_LINK => self.mcp_link(arguments),
             tools::OBJECT_UNLINK => self.mcp_ask_unlink(arguments),
             tools::OBJECT_SET_SALE => self.mcp_sale(arguments),
@@ -655,6 +710,11 @@ impl App {
             Stage::Rename { of, label, asked, request } => self.mcp_renamed(of, label, asked, request),
             Stage::Edit { object, wanted, before } => self.mcp_edited(object, wanted, before, false),
             Stage::Paint { object, wanted, before } => self.mcp_painted(object, wanted, before),
+            Stage::Listings { after } => self.mcp_listings(after, arguments),
+            Stage::Market { want } => self.mcp_market_written(want),
+            Stage::ReadBack { at, want } => self.mcp_market_read_back(at, want),
+            Stage::Package(package) => self.mcp_packaged(package),
+            Stage::Taken { before, folder } => self.mcp_taken(before, folder),
             Stage::Link { root, order } => self.mcp_linked(root, order),
             Stage::Unlink { prims } => self.mcp_unlinked(prims),
             Stage::Offer { object, offer } => self.mcp_ask_sale(object, offer).unwrap_or_else(|reason| Next::Done(Err(reason))),
@@ -1240,6 +1300,7 @@ impl App {
             Action::Link { root, others } => self.mcp_do_link(root, others),
             Action::Unlink { object } => self.mcp_do_unlink(object),
             Action::Sale { object, offer } => self.mcp_do_sale(object, offer),
+            Action::Market { request, want } => Ok(self.mcp_do_market(request, want)),
         }
     }
 

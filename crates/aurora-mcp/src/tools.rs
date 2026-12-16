@@ -12,6 +12,11 @@ pub const OBJECT_REMOVE_ITEM: &str = "object_remove_item";
 pub const OBJECT_GET: &str = "object_get";
 pub const OBJECT_EDIT: &str = "object_edit";
 pub const OBJECT_PAINT: &str = "object_paint";
+pub const OBJECT_TAKE_COPY: &str = "object_take_copy";
+pub const MARKETPLACE_LISTINGS: &str = "marketplace_listings";
+pub const MARKETPLACE_PACKAGE: &str = "marketplace_package";
+pub const MARKETPLACE_CREATE: &str = "marketplace_create";
+pub const MARKETPLACE_UPDATE: &str = "marketplace_update";
 pub const OBJECT_LINK: &str = "object_link";
 pub const OBJECT_UNLINK: &str = "object_unlink";
 pub const OBJECT_SET_SALE: &str = "object_set_sale";
@@ -34,6 +39,11 @@ const ALL: &[&str] = &[
     OBJECT_GET,
     OBJECT_EDIT,
     OBJECT_PAINT,
+    OBJECT_TAKE_COPY,
+    MARKETPLACE_LISTINGS,
+    MARKETPLACE_PACKAGE,
+    MARKETPLACE_CREATE,
+    MARKETPLACE_UPDATE,
     OBJECT_LINK,
     OBJECT_UNLINK,
     OBJECT_SET_SALE,
@@ -186,6 +196,55 @@ pub fn list() -> Vec<Value> {
             &["object_id"],
         ),
         tool(
+            OBJECT_TAKE_COPY,
+            "Copy a rezzed object into the inventory's Objects folder. The object stays in world. Returns the new item.",
+            false,
+            json!({ "object_id": id("The object's root prim") }),
+            &["object_id"],
+        ),
+        tool(
+            MARKETPLACE_LISTINGS,
+            "List the user's Second Life Marketplace listings: their folder, whether they are listed (on sale), the version folder \
+             buyers receive and the stock (null is unlimited). A folder with listing_id null has no listing yet. \
+             Title, price, description and pictures are only on the website, at edit_url.",
+            true,
+            json!({ "query": text("Only folders whose name contains this"), "limit": limit }),
+            &[],
+        ),
+        tool(
+            MARKETPLACE_PACKAGE,
+            "Copy inventory items into a new version folder, in a new listing folder or in an existing one. \
+             The originals stay where they are, and nothing is published: buyers get it only after marketplace_create or marketplace_update. \
+             Check next_owner in the answer: it is what buyers may do with each item. Refused for no-copy items.",
+            false,
+            json!({
+                "name": text("Name of the new folder, 63 characters at most"),
+                "item_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "minItems": 1, "maxItems": 200, "description": "Inventory items to deliver" },
+                "listing_folder_id": id("Existing listing folder that gets a new version; leave out for a new listing folder"),
+            }),
+            &["name", "item_ids"],
+        ),
+        tool(
+            MARKETPLACE_CREATE,
+            "Create the Marketplace listing of a listing folder that has exactly one version folder. It starts unlisted (not on sale). \
+             The user must accept it in a window of the viewer. The rest is filled in on the website, at edit_url.",
+            false,
+            json!({ "listing_folder_id": id("The folder right inside Marketplace Listings") }),
+            &["listing_folder_id"],
+        ),
+        tool(
+            MARKETPLACE_UPDATE,
+            "Change which version folder a listing delivers, put it on sale or take it off sale. \
+             The user must accept it in a window of the viewer when the listing is or becomes on sale.",
+            false,
+            json!({
+                "listing_folder_id": id("The listing's folder"),
+                "version_folder_id": id("The version folder to deliver, right inside the listing's folder"),
+                "listed": { "type": "boolean", "description": "true puts it on sale, false takes it off" },
+            }),
+            &["listing_folder_id"],
+        ),
+        tool(
             OBJECT_LINK,
             "Link rezzed objects of the user into one linkset. root_id stays the root (link 1), then come object_ids in this order, \
              then the prims the root already had. When one of them already is a linkset, its link numbers change \
@@ -298,6 +357,6 @@ fn tool(name: &str, description: &str, read_only: bool, properties: Value, requi
             "required": required,
             "additionalProperties": false,
         },
-        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | OBJECT_REMOVE_ITEM | OBJECT_UNLINK | OBJECT_SET_SALE | SET_NEXT_OWNER), "openWorldHint": false },
+        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | OBJECT_REMOVE_ITEM | OBJECT_UNLINK | OBJECT_SET_SALE | MARKETPLACE_UPDATE | SET_NEXT_OWNER), "openWorldHint": false },
     })
 }
