@@ -24,6 +24,9 @@ use std::time::Instant;
 
 mod notes;
 
+/// The name the update window shows: Frost Viewer, not the Aurora it is based on.
+const FROST_NAME: &str = "Frost Viewer";
+
 /// The notes of the demo's nightly, in the format GitHub writes (the
 /// window reads them as it reads a real release's): merged pull requests of
 /// this repository, under their real numbers.
@@ -408,7 +411,7 @@ fn hero(ui: &egui::Ui, p: &Palette, logo: Option<&egui::TextureHandle>, rect: Re
         );
         left += side.x + 8.0;
     }
-    let name = line(&painter, "Aurora Viewer".to_owned(), name_size, rect.right() - pad - left, p.ink);
+    let name = line(&painter, FROST_NAME.to_owned(), name_size, rect.right() - pad - left, p.ink);
     let at = egui::pos2(left, rect.top() + pad + (mark - name.size().y) / 2.0);
     painter.galley(at, name, p.ink);
     let (number, _) = version_parts(heading.offered.unwrap_or(heading.installed));
@@ -440,7 +443,7 @@ fn header(ui: &mut egui::Ui, p: &Palette, heading: &Heading) {
     ui.label(RichText::new(heading.state).size(12.5).strong().color(p.violet_light));
     let (number, build) = version_parts(heading.offered.unwrap_or(heading.installed));
     ui.label(
-        RichText::new(aurora_i18n::tr!("ui-login-aurora-viewer-v", value0 = number))
+        RichText::new(format!("{FROST_NAME} v{number}"))
             .size(24.0)
             .strong()
             .color(p.ink),
@@ -1303,7 +1306,7 @@ mod tests {
                 version = version_parts(aurora_version::version()).0
             );
             assert!(at(&meta).is_some(), "{width}: the release's date");
-            let title = at(&aurora_i18n::tr!("ui-login-aurora-viewer-v", value0 = "0.3.0")).expect("the title");
+            let title = at(&format!("{FROST_NAME} v0.3.0")).expect("the title");
             let install = at(aurora_i18n::tr!("update-install")).expect("the Update button");
             let window = window_width(&ctx);
             let left = (width - window) / 2.0;
@@ -1332,7 +1335,7 @@ mod tests {
                 window.top() >= 0.0 && window.bottom() <= size.y,
                 "{size:?}: {window:?} runs off the screen"
             );
-            let title = aurora_i18n::tr!("ui-login-aurora-viewer-v", value0 = "0.3.0");
+            let title = format!("{FROST_NAME} v0.3.0");
             assert!(
                 output.shapes.iter().any(|s| label_position(&s.shape, &title).is_some()),
                 "{size:?}: the title, at the top of the scroll"
