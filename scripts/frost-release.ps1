@@ -33,7 +33,11 @@ $name = "Frost-Viewer-$tag-windows-x64"
 $out = Join-Path $repo "target\frost-release\$tag"
 $zip = Join-Path $out "$name.zip"
 $policy = Join-Path $out 'aurora-update-policy.json'
-$files = @($zip, "$zip.sha256", "$zip.sha256.sig", $policy, "$policy.sig")
+$setup = Join-Path $out "Frost-Viewer-$Version-Setup.exe"
+$update = @($zip, "$zip.sha256", "$zip.sha256.sig", $policy, "$policy.sig")
+$files = @($setup) + $update
+$iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $iscc) { throw 'Inno Setup 6 not found (winget install JRSoftware.InnoSetup).' }
 
 if (-not $tagged -or @($files | Where-Object { -not (Test-Path -LiteralPath $_) }).Count) {
     $rust = Join-Path (Split-Path -Parent $repo) 'rust'
@@ -73,6 +77,7 @@ if (-not $tagged -or @($files | Where-Object { -not (Test-Path -LiteralPath $_) 
         $floor = if ($Minimum) { $Minimum } else { $null }
         Write-Text $policy ([ordered]@{ schema = 1; version = $Version; minimum_supported_version = $floor; cache_invalidation_before = $null; settings_reset_before = $null } | ConvertTo-Json)
         & "$PSScriptRoot/sign-release.ps1" -Files "$zip.sha256", $policy -KeyFile $KeyFile
+        Invoke-Checked $iscc @('/Qp', "/DVersion=$Version", "/DSource=$folder", "/DOutput=$out", (Join-Path $repo 'packaging\windows\frost-viewer.iss'))
         $built = $true
     } finally {
         Remove-Item Env:AURORA_VERSION_TAG -ErrorAction SilentlyContinue
@@ -86,11 +91,14 @@ if (-not $Publish) {
 }
 
 if (-not (git branch -r --contains $head | Where-Object { $_ -match '^\s*origin/' })) { throw 'Push the commit first: the release must match the public source.' }
+$earlier = @(gh release list --repo $repository --exclude-drafts --json tagName --jq '.[].tagName')
+if ($LASTEXITCODE -ne 0) { throw 'The published releases could not be read.' }
+$upload = if ($earlier.Count) { $files } else { @($setup) }
 $text = Join-Path $out 'notes.md'
 $header = [IO.File]::ReadAllText((Join-Path $repo '.github/frost-release-notes-header.md'))
 $own = if ($Notes) { [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Notes).Path) } else { '' }
 Write-Text $text "$header`n$own"
 Invoke-Checked git @('push', 'origin', "refs/tags/$tag")
-Invoke-Checked gh (@('release', 'create', $tag) + $files + @('--repo', $repository, '--title', "Frost Viewer $tag", '--notes-file', $text, '--verify-tag', '--draft'))
+Invoke-Checked gh (@('release', 'create', $tag) + $upload + @('--repo', $repository, '--title', "Frost Viewer $tag", '--notes-file', $text, '--verify-tag', '--draft'))
 Invoke-Checked gh @('release', 'edit', $tag, '--repo', $repository, '--draft=false', '--latest')
 Write-Output "Published: https://github.com/$repository/releases/tag/$tag"

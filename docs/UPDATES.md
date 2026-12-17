@@ -52,6 +52,13 @@ this repository):
   `-Minimum X.Y.Z` makes the update required below that version and `-Notes`
   takes a Markdown file.
 
+People download `Frost-Viewer-X.Y.Z-Setup.exe` (Inno Setup,
+`packaging/windows/frost-viewer.iss`), which installs for the current user in
+`%LOCALAPPDATA%\Programs\Frost Viewer`, where the viewer can replace itself.
+The zip and its signed files are what installed viewers download to update:
+the first release has none, since nobody can update to it, and every later
+one needs them.
+
 The tags of Aurora Viewer are not fetched here
 (`git config remote.upstream.tagOpt --no-tags`): both viewers number their
 versions, and a tag has only one meaning. What follows describes Aurora's own
