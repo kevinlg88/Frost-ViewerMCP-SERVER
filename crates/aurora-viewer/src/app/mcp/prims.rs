@@ -222,6 +222,15 @@ fn face_value(index: usize, face: &TextureFace, show_texture: bool) -> Value {
     })
 }
 
+pub(super) fn light_value(light: &aurora_prim::extra::LightParams) -> Value {
+    json!({
+        "color": ([light.color[0], light.color[1], light.color[2]].map(|c| round(c, 1000.0))),
+        "intensity": round(light.color[3], 1000.0),
+        "radius": round(light.radius, 1000.0),
+        "falloff": round(light.falloff, 1000.0),
+    })
+}
+
 struct Paint {
     color: Option<[f32; 3]>,
     alpha: Option<f32>,
@@ -332,6 +341,7 @@ impl App {
             "phantom": root.update_flags & FLAGS_PHANTOM != 0,
             "faces": faces,
             "pbr_faces": pbr,
+            "light": o.extra.light.as_ref().map(light_value),
         });
         if let (Some(value), Value::Object(shape)) = (value.as_object_mut(), shape_value(&o.volume)) {
             value.extend(shape);

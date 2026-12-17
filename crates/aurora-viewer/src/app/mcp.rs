@@ -10,6 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod finish;
 mod market;
 mod notes;
 mod objects;
@@ -44,6 +45,7 @@ enum Answer {
     Experience(Result<Uuid, String>),
     Created(Box<Result<InvItem, String>>),
     Noted(Result<(), String>),
+    Uploaded(Box<Result<aurora_net::inventory::upload::Receipt, aurora_net::inventory::upload::Error>>),
     Edited(Box<Result<aurora_net::inventory::operations::Reply, String>>),
 }
 
@@ -75,6 +77,7 @@ enum Action {
         offer: Offer,
     },
     Trash(trash::Bin),
+    Upload(Box<aurora_net::inventory::upload::Request>),
     Market {
         request: aurora_net::slm::SlmRequest,
         want: market::Want,
@@ -113,6 +116,7 @@ enum Stage {
     Photo(photo::Step),
     Place(place::Step),
     Note(notes::Step),
+    Finish(finish::Step),
     Package(market::Package),
     Trash {
         bin: trash::Bin,
@@ -215,6 +219,7 @@ impl Stage {
     fn limit(&self) -> Duration {
         match self {
             Stage::Names { .. } => NAMES_DEADLINE,
+            Stage::Finish(step) => step.limit(),
             Stage::Note(step) => step.limit(),
             Stage::Place(step) => step.limit(),
             Stage::Photo(step) => step.limit(),
@@ -259,6 +264,7 @@ impl Stage {
             Stage::Photo(_) => "The photo was not ready in time.",
             Stage::Place(step) => step.late(),
             Stage::Note(step) => step.late(),
+            Stage::Finish(step) => step.late(),
             Stage::Package(_) => "The folder was not confirmed in time. Look with marketplace_listings before retrying.",
             Stage::Taken { .. } => "The copy did not show up in the inventory in time. Search for it before retrying.",
             Stage::Paint { .. } => "The region did not confirm the new look. Check it with object_get before retrying.",
@@ -311,6 +317,8 @@ pub(super) struct Mcp {
     shutter: photo::Shutter,
     cards: HashMap<notes::Card, Result<Vec<u8>, String>>,
     cards_wanted: HashSet<notes::Card>,
+    cap_errors: HashMap<u64, String>,
+    next_tag: u64,
 }
 
 impl Mcp {
@@ -528,8 +536,14 @@ impl App {
         if let NetEvent::Slm { request, reply } = ev {
             return self.mcp_slm_event(request, reply);
         }
+        if let NetEvent::CapReply { tag, result } = ev {
+            return self.mcp_cap_event(*tag, result);
+        }
         self.mcp_note_event(ev);
         let (request, answer) = match ev {
+            NetEvent::AssetUploaded { request, result } if self.mcp.issued.contains(request) => {
+                (*request, Answer::Uploaded(Box::new(result.clone())))
+            }
             NetEvent::TaskNotecardSaved { request, result, .. } if self.mcp.issued.contains(request) => {
                 (*request, Answer::Noted(result.clone().map(|_| ())))
             }
@@ -692,6 +706,10 @@ impl App {
             tools::NOTECARD_READ => self.mcp_read_card(arguments),
             tools::NOTECARD_SAVE => self.mcp_save_card(arguments),
             tools::NOTECARD_CREATE => self.mcp_create_card(arguments),
+            tools::OBJECT_LIGHT => self.mcp_light(arguments),
+            tools::OBJECT_MATERIAL => self.mcp_material(arguments),
+            tools::TEXTURE_UPLOAD => self.mcp_texture_upload(arguments),
+            tools::MESH_UPLOAD => self.mcp_mesh_upload(arguments).map(|v| Next::Done(Ok(v))),
             tools::RENAME => self.mcp_rename(arguments),
             tools::SET_NEXT_OWNER => self.mcp_ask_rights(arguments),
             tools::SCRIPT_READ => self.mcp_read(arguments),
@@ -764,6 +782,7 @@ impl App {
             Stage::Photo(step) => self.mcp_photo_step(step),
             Stage::Place(step) => self.mcp_place_step(step),
             Stage::Note(step) => self.mcp_note_step(step),
+            Stage::Finish(step) => self.mcp_finish_step(step),
             Stage::Package(package) => self.mcp_packaged(package),
             Stage::Taken { before, folder } => self.mcp_taken(before, folder),
             Stage::Link { root, order } => self.mcp_linked(root, order),
@@ -1351,6 +1370,7 @@ impl App {
             Action::Link { root, others } => self.mcp_do_link(root, others),
             Action::Unlink { object } => self.mcp_do_unlink(object),
             Action::Sale { object, offer } => self.mcp_do_sale(object, offer),
+            Action::Upload(upload) => Ok(self.mcp_do_upload(*upload)),
             Action::Trash(bin) => self.mcp_do_trash(bin),
             Action::Market { request, want } => Ok(self.mcp_do_market(request, want)),
         }

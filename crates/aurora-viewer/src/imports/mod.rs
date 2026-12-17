@@ -29,6 +29,7 @@ pub mod folders;
 mod live;
 pub mod local;
 pub mod maps;
+mod mcp;
 pub mod mesh;
 pub mod permissions;
 pub mod persistence;

@@ -33,6 +33,10 @@ pub const AVATAR_TAKE_OFF: &str = "avatar_take_off";
 pub const NOTECARD_READ: &str = "notecard_read";
 pub const NOTECARD_SAVE: &str = "notecard_save";
 pub const NOTECARD_CREATE: &str = "notecard_create";
+pub const OBJECT_LIGHT: &str = "object_light";
+pub const OBJECT_MATERIAL: &str = "object_material";
+pub const TEXTURE_UPLOAD: &str = "texture_upload";
+pub const MESH_UPLOAD: &str = "mesh_upload";
 pub const RENAME: &str = "rename";
 pub const SET_NEXT_OWNER: &str = "set_next_owner";
 pub const SCRIPT_READ: &str = "script_read";
@@ -73,6 +77,10 @@ const ALL: &[&str] = &[
     NOTECARD_READ,
     NOTECARD_SAVE,
     NOTECARD_CREATE,
+    OBJECT_LIGHT,
+    OBJECT_MATERIAL,
+    TEXTURE_UPLOAD,
+    MESH_UPLOAD,
     RENAME,
     SET_NEXT_OWNER,
     SCRIPT_READ,
@@ -443,6 +451,50 @@ pub fn list() -> Vec<Value> {
             &["name", "text"],
         ),
         tool(
+            OBJECT_LIGHT,
+            "Make a prim give light, change its light or turn it off. What is left out stays as it is.",
+            false,
+            json!({
+                "object_id": id("A root or a child prim"),
+                "on": { "type": "boolean", "description": "false turns the light off (default true)" },
+                "color": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 1 }, "minItems": 3, "maxItems": 3, "description": "Red, green, blue, as in PRIM_POINT_LIGHT" },
+                "intensity": { "type": "number", "minimum": 0, "maximum": 1 },
+                "radius": { "type": "number", "minimum": 0.1, "maximum": 20, "description": "Meters" },
+                "falloff": { "type": "number", "minimum": 0.01, "maximum": 2 },
+            }),
+            &["object_id"],
+        ),
+        tool(
+            OBJECT_MATERIAL,
+            "Put a PBR (glTF) material from the inventory on a prim's faces, or take it off.",
+            false,
+            json!({
+                "object_id": id("A root or a child prim"),
+                "material": text("The item_id of a material in the inventory, or none to take it off"),
+                "faces": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 1, "description": "Face numbers, as object_get lists them; all of them when left out" },
+            }),
+            &["object_id", "material"],
+        ),
+        tool(
+            TEXTURE_UPLOAD,
+            "Upload a picture from the user's computer as a texture. It costs L$: the user sees the price and must accept it in a window of the viewer.",
+            false,
+            json!({
+                "path": text("Full path of a png, jpg, tga, bmp or webp file"),
+                "name": text("Name in the inventory, 63 characters at most; the file's name when left out"),
+                "description": text("Description, 127 characters at most"),
+                "folder_id": id("Inventory folder; the usual folder for textures when left out"),
+            }),
+            &["path"],
+        ),
+        tool(
+            MESH_UPLOAD,
+            "Open a 3D model file in the viewer's import window. Nothing is sent or charged: the user checks it, sees the price and uploads it there.",
+            false,
+            json!({ "path": text("Full path of a dae, gltf or glb file") }),
+            &["path"],
+        ),
+        tool(
             RENAME,
             "Change the name, the description or both of an inventory item (item_id), an item inside a prim (item_id and object_id) \
              or a rezzed prim itself (object_id, a root or a child). What is left out stays as it is.",
@@ -518,6 +570,6 @@ fn tool(name: &str, description: &str, read_only: bool, properties: Value, requi
             "required": required,
             "additionalProperties": false,
         },
-        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | NOTECARD_SAVE | TRASH | OBJECT_REMOVE_ITEM | OBJECT_UNLINK | OBJECT_SET_SALE | MARKETPLACE_UPDATE | SET_NEXT_OWNER), "openWorldHint": false },
+        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | TEXTURE_UPLOAD | NOTECARD_SAVE | TRASH | OBJECT_REMOVE_ITEM | OBJECT_UNLINK | OBJECT_SET_SALE | MARKETPLACE_UPDATE | SET_NEXT_OWNER), "openWorldHint": false },
     })
 }
