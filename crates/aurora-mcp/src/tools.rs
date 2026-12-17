@@ -45,6 +45,7 @@ pub const NOTECARD_CREATE: &str = "notecard_create";
 pub const OBJECT_LIGHT: &str = "object_light";
 pub const OBJECT_MATERIAL: &str = "object_material";
 pub const TEXTURE_UPLOAD: &str = "texture_upload";
+pub const SOUND_UPLOAD: &str = "sound_upload";
 pub const MESH_UPLOAD: &str = "mesh_upload";
 pub const RENAME: &str = "rename";
 pub const SET_NEXT_OWNER: &str = "set_next_owner";
@@ -98,6 +99,7 @@ const ALL: &[&str] = &[
     OBJECT_LIGHT,
     OBJECT_MATERIAL,
     TEXTURE_UPLOAD,
+    SOUND_UPLOAD,
     MESH_UPLOAD,
     RENAME,
     SET_NEXT_OWNER,
@@ -598,6 +600,18 @@ pub fn list() -> Vec<Value> {
             &["path"],
         ),
         tool(
+            SOUND_UPLOAD,
+            "Upload a sound from the user's computer. It is turned into mono Ogg Vorbis, as the viewer's import window does. It costs L$: the user sees the price and must accept it in a window of the viewer.",
+            false,
+            json!({
+                "path": text("Full path of a wav file, 30 seconds at most"),
+                "name": text("Name in the inventory, 63 characters at most; the file's name when left out"),
+                "description": text("Description, 127 characters at most"),
+                "folder_id": id("Inventory folder; the usual folder for sounds when left out"),
+            }),
+            &["path"],
+        ),
+        tool(
             MESH_UPLOAD,
             "Open a 3D model file in the viewer's import window. Nothing is sent or charged: the user checks it, sees the price and uploads it there.",
             false,
@@ -680,6 +694,6 @@ fn tool(name: &str, description: &str, read_only: bool, properties: Value, requi
             "required": required,
             "additionalProperties": false,
         },
-        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | TEXTURE_UPLOAD | NOTECARD_SAVE | TRASH | OBJECT_REMOVE_ITEM | OBJECT_UNLINK | OBJECT_SET_SALE | MARKETPLACE_UPDATE | SET_NEXT_OWNER), "openWorldHint": false },
+        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | TEXTURE_UPLOAD | SOUND_UPLOAD | NOTECARD_SAVE | TRASH | OBJECT_REMOVE_ITEM | OBJECT_UNLINK | OBJECT_SET_SALE | MARKETPLACE_UPDATE | SET_NEXT_OWNER), "openWorldHint": false },
     })
 }

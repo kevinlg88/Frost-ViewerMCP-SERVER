@@ -2,7 +2,7 @@ use super::*;
 use crate::build::edits::LIGHT_DEFAULT;
 use crate::imports::{Choice, Imports};
 use crate::text_validation::{Policy, require};
-use aurora_assets::import_texture;
+use aurora_assets::{import_sound, import_texture};
 use aurora_net::inventory::upload::{Kind, Permissions, Request};
 use aurora_prim::extra::{LightParams, PARAMS_LIGHT, pack_light};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
@@ -12,10 +12,19 @@ const MATERIAL: i32 = 57;
 const MOST_BYTES: u64 = 64 * 1024 * 1024;
 const PICTURES: &[&str] = &["png", "jpg", "jpeg", "tga", "bmp", "webp"];
 const MESHES: &[&str] = &["dae", "gltf", "glb"];
+const SOUNDS: &[&str] = &["wav"];
+/// Second Life refuses sound assets longer than this.
+const SOUND_SECONDS: u32 = 30;
 
-type Encoded = Result<(Vec<u8>, (u32, u32)), String>;
+pub(super) enum Shape {
+    Picture(u32, u32),
+    Sound(f32),
+}
+
+type Encoded = Result<(Vec<u8>, Shape), String>;
 
 pub(super) struct Draft {
+    kind: Kind,
     folder: Uuid,
     name: String,
     description: String,
@@ -40,7 +49,7 @@ impl Step {
         match self {
             Step::Light { .. } => "The region did not confirm the light. Check it with object_get before retrying.",
             Step::Material { .. } => "The region did not confirm the material. Check it with object_get before retrying.",
-            Step::Encode { .. } => "The picture took too long to prepare. Nothing was uploaded.",
+            Step::Encode { .. } => "The file took too long to prepare. Nothing was uploaded.",
             Step::Upload { .. } => "The upload was not confirmed in time. It may have been charged: search the inventory before retrying.",
         }
     }
@@ -88,7 +97,17 @@ fn encode(path: &Path, options: import_texture::Options) -> Encoded {
     let picture = import_texture::decode(&bytes).map_err(|error| format!("The picture cannot be read: {error}"))?;
     let ready = import_texture::prepare(&picture, options).map_err(|error| error.to_string())?;
     let data = import_texture::encode(&ready, options).map_err(|error| error.to_string())?;
-    Ok((data, (ready.width, ready.height)))
+    Ok((data, Shape::Picture(ready.width, ready.height)))
+}
+
+fn encode_sound(path: &Path) -> Encoded {
+    let bytes = std::fs::read(path).map_err(|error| format!("The file cannot be read: {error}"))?;
+    let sound = import_sound::decode_wav(&bytes, SOUND_SECONDS).map_err(|error| format!("The sound cannot be read: {error}"))?;
+    if sound.duration() > SOUND_SECONDS as f32 {
+        return Err(format!("The sound lasts {:.1} s; Second Life takes at most {SOUND_SECONDS} s.", sound.duration()));
+    }
+    let data = sound.encode().map_err(|error| error.to_string())?;
+    Ok((data, Shape::Sound(sound.duration())))
 }
 
 impl App {
@@ -187,24 +206,61 @@ impl App {
         std::thread::spawn(move || {
             let _ = reply.send(encode(&path, options));
         });
-        let draft = Draft { folder, name, description };
+        let draft = Draft { kind: Kind::Texture, folder, name, description };
         Ok(Next::Enter(Stage::Finish(Step::Encode { draft, answer })))
     }
 
-    fn mcp_ask_upload(&self, draft: Draft, data: Vec<u8>, size: (u32, u32)) -> Result<Next, String> {
-        let cost = self.photo_prices().cost(Kind::Texture, size);
+    pub(super) fn mcp_sound_upload(&mut self, arguments: &Value) -> Result<Next, String> {
+        self.mcp_inventory_allowed()?;
+        let path = local_file(arguments, SOUNDS)?;
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("sound").to_owned();
+        let name = Some(text(arguments, "name")?.trim())
+            .filter(|n| !n.is_empty())
+            .map_or(stem, str::to_owned);
+        let description = text(arguments, "description")?.trim().to_owned();
+        check_label(&name, "name", 63)?;
+        check_label(&description, "description", 127)?;
+        require(Policy::PrintableNoPipe, &name)?;
+        require(Policy::PrintableNoPipe, &description)?;
+        let folder = if arguments["folder_id"].is_null() {
+            Imports::default_folder(&self.world, &self.settings.inventory, Kind::Sound)
+        } else {
+            self.mcp_new_item_folder(arguments, 0)?
+        };
+        let (reply, answer) = sync_channel(1);
+        std::thread::spawn(move || {
+            let _ = reply.send(encode_sound(&path));
+        });
+        let draft = Draft { kind: Kind::Sound, folder, name, description };
+        Ok(Next::Enter(Stage::Finish(Step::Encode { draft, answer })))
+    }
+
+    fn mcp_ask_upload(&self, draft: Draft, data: Vec<u8>, shape: Shape) -> Result<Next, String> {
+        let size = match shape {
+            Shape::Picture(width, height) => (width, height),
+            Shape::Sound(_) => (0, 0),
+        };
+        let cost = self.photo_prices().cost(draft.kind, size);
         let cost = cost.ok_or("The upload price is not known yet. Nothing was uploaded.")?;
         if self.world.balance.is_some_and(|balance| balance < cost) {
             return Err(format!("The balance does not cover the L${cost} of the upload."));
         }
         let permissions: Permissions = self.settings.imports.permissions();
+        let what = match shape {
+            Shape::Picture(width, height) => aurora_i18n::tr!("mcp-line-texture", name = format!("{} ({width} x {height})", draft.name)),
+            Shape::Sound(seconds) => aurora_i18n::tr!("mcp-line-sound", name = draft.name.clone(), seconds = format!("{seconds:.1}")),
+        };
         let lines = vec![
-            aurora_i18n::tr!("mcp-line-texture", name = format!("{} ({} x {})", draft.name, size.0, size.1)),
+            what,
             aurora_i18n::tr!("mcp-line-cost", cost = cost.to_string()),
             aurora_i18n::tr!("mcp-line-next-owner", rights = rights_text(permissions.next_owner)),
         ];
+        let title = match draft.kind {
+            Kind::Sound => aurora_i18n::tr!("mcp-ask-upload-sound"),
+            _ => aurora_i18n::tr!("mcp-ask-upload"),
+        };
         let upload = Request {
-            kind: Kind::Texture,
+            kind: draft.kind,
             folder: draft.folder,
             name: draft.name,
             description: draft.description,
@@ -215,7 +271,7 @@ impl App {
         Ok(Next::Enter(Stage::Ask {
             id: Uuid::new_v4(),
             action: Action::Upload(Box::new(upload)),
-            title: aurora_i18n::tr!("mcp-ask-upload").into(),
+            title: title.into(),
             lines,
         }))
     }
@@ -272,10 +328,10 @@ impl App {
             }
             Step::Encode { draft, answer } => match answer.try_recv() {
                 Err(TryRecvError::Empty) => Next::Wait(Stage::Finish(Step::Encode { draft, answer })),
-                Err(TryRecvError::Disconnected) => Next::Done(Err("The picture could not be prepared.".into())),
+                Err(TryRecvError::Disconnected) => Next::Done(Err("The file could not be prepared.".into())),
                 Ok(Err(reason)) => Next::Done(Err(reason)),
-                Ok(Ok((data, size))) => self
-                    .mcp_ask_upload(draft, data, size)
+                Ok(Ok((data, shape))) => self
+                    .mcp_ask_upload(draft, data, shape)
                     .unwrap_or_else(|reason| Next::Done(Err(reason))),
             },
             Step::Upload { request } => match self.mcp.answers.remove(&request) {
@@ -320,6 +376,9 @@ mod tests {
     fn only_a_full_path_of_a_known_type_is_read() {
         for path in ["photo.png", "C:/secret.txt", "", "C:/none/missing.png"] {
             assert!(local_file(&json!({ "path": path }), PICTURES).is_err(), "{path}");
+        }
+        for path in ["C:/sound.mp3", "C:/none/missing.wav"] {
+            assert!(local_file(&json!({ "path": path }), SOUNDS).is_err(), "{path}");
         }
     }
 }
