@@ -20,8 +20,8 @@
 //! Readability: the colours are moved in lightness, never refused, until
 //! text and muted text read 4.5:1 against the panel (WCAG AA), the dim
 //! text and the accent 3:1 (non-text); the page says when it happened.
-//! `on_accent` is the skin's (white) while it reads at least as well on
-//! the new accent as on the skin's own, else the skin's navy.
+//! `on_accent` is the skin's while it reads at least as well on
+//! the new accent as on the skin's own, else the skin's navy or white.
 //!
 //! The state colours (danger, success, warn, amber, rose) and the links'
 //! teal keep their hue but move in lightness, like the text, to read 4.5:1
@@ -219,15 +219,16 @@ pub fn derive(skin: Palette, colors: &InterfaceColors) -> (Palette, Adjusted) {
 }
 
 /// Text on the accent: the skin's while it reads at least as well as on
-/// the skin's own accent (up to 4.5:1), else the better of it and navy.
+/// the skin's own accent (up to 4.5:1), else the best of it, navy and white.
 fn on_accent(skin: &Palette, accent: Color32) -> Color32 {
     let need = TEXT.min(contrast(skin.on_accent, skin.violet));
-    let light = contrast(skin.on_accent, accent);
-    if light >= need || light >= contrast(skin.navy, accent) {
-        skin.on_accent
-    } else {
-        skin.navy
+    if contrast(skin.on_accent, accent) >= need {
+        return skin.on_accent;
     }
+    [skin.navy, Color32::WHITE].into_iter().fold(
+        skin.on_accent,
+        |best, c| if contrast(c, accent) > contrast(best, accent) { c } else { best },
+    )
 }
 
 /// An accent colour's relation to the accent: lightness step, chroma

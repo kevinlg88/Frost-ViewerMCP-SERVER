@@ -316,10 +316,10 @@ fn any_accent_keeps_its_text_and_shows_on_the_panel() {
         );
         assert!(contrast(p.violet, p.panel) >= UI, "{accent:?} → {:?}", p.violet);
         assert!(contrast(p.on_accent, p.violet) >= need, "on {:?}: {:?}", p.violet, p.on_accent);
-        assert!([s.on_accent, s.navy].contains(&p.on_accent));
+        assert!([s.on_accent, s.navy, Color32::WHITE].contains(&p.on_accent));
         assert_eq!(adjusted.accent, contrast(accent, s.panel) < UI, "{accent:?}");
     }
-    // the skin's violet keeps its white text, a bright yellow takes navy
+    // the skin's accent and a bright yellow keep its dark text, a dark blue takes white
     assert_eq!(
         derive(
             s,
@@ -342,8 +342,13 @@ fn any_accent_keeps_its_text_and_shows_on_the_panel() {
         )
         .0
         .on_accent,
-        s.navy
+        s.on_accent
     );
+    let dark = InterfaceColors {
+        accent: rgba("#1D4ED8"),
+        ..Default::default()
+    };
+    assert_eq!(derive(s, &dark).0.on_accent, Color32::WHITE);
 }
 
 #[test]
