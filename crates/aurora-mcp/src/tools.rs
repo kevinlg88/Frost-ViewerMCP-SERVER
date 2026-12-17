@@ -21,6 +21,12 @@ pub const OBJECT_LINK: &str = "object_link";
 pub const OBJECT_UNLINK: &str = "object_unlink";
 pub const OBJECT_SET_SALE: &str = "object_set_sale";
 pub const TRASH: &str = "trash";
+pub const FOLDER_CREATE: &str = "folder_create";
+pub const INVENTORY_MOVE: &str = "inventory_move";
+pub const INVENTORY_COPY: &str = "inventory_copy";
+pub const TEXTURE_VIEW: &str = "texture_view";
+pub const SCRIPT_SAY: &str = "script_say";
+pub const OFFER_ACCEPT: &str = "offer_accept";
 pub const SCRIPT_MESSAGES: &str = "script_messages";
 pub const OBJECT_TOUCH: &str = "object_touch";
 pub const SCRIPT_MENU_ANSWER: &str = "script_menu_answer";
@@ -65,6 +71,12 @@ const ALL: &[&str] = &[
     OBJECT_UNLINK,
     OBJECT_SET_SALE,
     TRASH,
+    FOLDER_CREATE,
+    INVENTORY_MOVE,
+    INVENTORY_COPY,
+    TEXTURE_VIEW,
+    SCRIPT_SAY,
+    OFFER_ACCEPT,
     SCRIPT_MESSAGES,
     OBJECT_TOUCH,
     SCRIPT_MENU_ANSWER,
@@ -328,8 +340,68 @@ pub fn list() -> Vec<Value> {
             &[],
         ),
         tool(
+            FOLDER_CREATE,
+            "Create a folder in the inventory.",
+            false,
+            json!({
+                "name": text("Name, 63 characters at most"),
+                "parent_id": id("Folder to create it in; the inventory's root when left out"),
+            }),
+            &["name"],
+        ),
+        tool(
+            INVENTORY_MOVE,
+            "Move inventory items and folders into another folder. Refused for system folders and for Marketplace Listings.",
+            false,
+            json!({
+                "item_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "minItems": 1, "maxItems": 250, "description": "Items or folders to move" },
+                "folder_id": id("Folder that receives them"),
+            }),
+            &["item_ids", "folder_id"],
+        ),
+        tool(
+            INVENTORY_COPY,
+            "Copy inventory items and folders into another folder; the originals stay. Refused for no-copy items. Returns the copies.",
+            false,
+            json!({
+                "item_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "minItems": 1, "maxItems": 250, "description": "Items or folders to copy" },
+                "folder_id": id("Folder that receives the copies"),
+            }),
+            &["item_ids", "folder_id"],
+        ),
+        tool(
+            TEXTURE_VIEW,
+            "Look at a texture: one of the inventory, or the one on a face of a prim with full permissions. \
+             Returns the picture, at most 512 pixels wide, over a dark checkerboard where it is transparent.",
+            true,
+            json!({
+                "item_id": id("The texture or snapshot in the inventory"),
+                "object_id": id("Instead of item_id: the prim that shows it"),
+                "face": { "type": "integer", "minimum": 0, "description": "With object_id: the face (default 0)" },
+            }),
+            &[],
+        ),
+        tool(
+            SCRIPT_SAY,
+            "Whisper a command on a script channel as the user, as typing /7 menu does, to drive the user's own objects up to 10 meters away. \
+             Never public chat: channel 0 is refused. Then call script_messages with the next_after it returns.",
+            false,
+            json!({
+                "channel": { "type": "integer", "minimum": 1, "maximum": 2147483647, "description": "The channel the script listens to" },
+                "message": text("The command"),
+            }),
+            &["channel", "message"],
+        ),
+        tool(
+            OFFER_ACCEPT,
+            "Accept an item that one of the user's own objects offers (llGiveInventory), as script_messages lists it. Offers from residents and from other people's objects are never listed.",
+            false,
+            json!({ "offer_id": { "type": "integer", "minimum": 0, "description": "As script_messages lists it" } }),
+            &["offer_id"],
+        ),
+        tool(
             SCRIPT_MESSAGES,
-            "Read what the user's own objects said (llOwnerSay, llSay and so on) and their script errors, with the menus they have open. \
+            "Read what the user's own objects said (llOwnerSay, llSay and so on) and their script errors, with the menus they have open and the items they offer. \
              Never shows what residents or other people's objects say. Pass next_after from an earlier answer as after to get only what is new.",
             true,
             json!({

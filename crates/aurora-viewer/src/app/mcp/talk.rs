@@ -4,6 +4,7 @@ use aurora_net::{ChatType, TouchSurface};
 
 const MOST_WAIT: f32 = 60.0;
 const TEXT_BOX_BYTES: usize = 250;
+const CHAT_BYTES: usize = 1023;
 
 pub(super) enum Step {
     Heard {
@@ -76,6 +77,7 @@ impl App {
                 ours(id).then(|| {
                     json!({
                         "menu_id": note.id,
+                        "seconds_open": note.time.elapsed().map_or(0, |open| open.as_secs()),
                         "object_id": id,
                         "title": note.title,
                         "text": note.body,
@@ -85,6 +87,70 @@ impl App {
                 })
             })
             .collect()
+    }
+
+    fn mcp_offers(&self) -> Vec<Value> {
+        let list = self.world.notifications.list.iter();
+        list.filter_map(|note| match &note.data {
+            Data::Inventory {
+                task_offer: Some(offer), ..
+            } if offer.own_object => Some(json!({
+                "offer_id": note.id,
+                "object_name": offer.object_name,
+                "item_name": offer.item_name,
+            })),
+            _ => None,
+        })
+        .collect()
+    }
+
+    pub(super) fn mcp_accept_offer(&mut self, arguments: &Value) -> ToolResult {
+        self.mcp_inventory_allowed()?;
+        let wanted = arguments["offer_id"].as_u64().ok_or("offer_id is missing.")?;
+        let item = self
+            .mcp_offers()
+            .into_iter()
+            .find(|offer| offer["offer_id"] == wanted)
+            .map(|offer| offer["item_name"].clone())
+            .ok_or("There is no such offer from an object of the user. Use script_messages to see them.")?;
+        let (commands, _) = self.world.respond_notification(wanted, Response::Accept);
+        for command in commands {
+            self.send(command);
+        }
+        Ok(json!({ "accepted": item, "next": "It arrives in the folder of its type in a few seconds: use inventory_search." }))
+    }
+
+    pub(super) fn mcp_drop_menus(&mut self, object: Uuid) {
+        let root = self
+            .world
+            .objects
+            .index_of_uuid(&object)
+            .map(|index| crate::build::root_of(&self.world, index));
+        let root = root.and_then(|index| self.world.objects.get(index)).map(|o| o.full_id);
+        let notifications = &mut self.world.notifications;
+        notifications.close_script_prompts(|from, _| from == object || Some(from) == root);
+    }
+
+    pub(super) fn mcp_say(&mut self, arguments: &Value) -> ToolResult {
+        let channel = arguments["channel"]
+            .as_i64()
+            .and_then(|channel| i32::try_from(channel).ok())
+            .filter(|channel| *channel > 0)
+            .ok_or("channel must be a number above 0: public chat is not for this tool.")?;
+        let message = text(arguments, "message")?.to_owned();
+        if message.is_empty() || message.len() > CHAT_BYTES || message.contains('\0') {
+            return Err(format!("message must have from 1 to {CHAT_BYTES} bytes."));
+        }
+        if !self.world.rlva.allows_channel(channel) {
+            return Err("A restriction (RLVa) forbids that channel now.".into());
+        }
+        let after = self.world.heard.last();
+        self.send(NetCommand::Chat {
+            message,
+            channel,
+            chat_type: ChatType::Whisper,
+        });
+        Ok(json!({ "whispered_on": channel, "next_after": after }))
     }
 
     pub(super) fn mcp_talk(&mut self, step: Step) -> Next {
@@ -114,11 +180,12 @@ impl App {
                     })
                     .collect();
                 let menus = self.mcp_menus(object);
-                if lines.is_empty() && menus.is_empty() && Instant::now() < until {
+                let offers = self.mcp_offers();
+                if lines.is_empty() && menus.is_empty() && offers.is_empty() && Instant::now() < until {
                     return Next::Wait(Stage::Talk(Step::Heard { after, object, until }));
                 }
                 Next::Done(Ok(
-                    json!({ "messages": lines, "menus": menus, "next_after": self.world.heard.last() }),
+                    json!({ "messages": lines, "menus": menus, "offers": offers, "next_after": self.world.heard.last() }),
                 ))
             }
             Step::Running { object, item, want, asked } => {
@@ -241,6 +308,7 @@ impl App {
             "stop" => false,
             "reset" => {
                 let after = self.world.heard.last();
+                self.mcp_drop_menus(object);
                 self.send(NetCommand::Build(BuildCmd::ScriptReset {
                     handle,
                     object_id: object,

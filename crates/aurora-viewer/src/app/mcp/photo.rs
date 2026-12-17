@@ -81,6 +81,10 @@ impl App {
         if self.mcp.pending.iter().any(|p| matches!(p.stage, Stage::Photo(_))) {
             return Err("Another photo is being taken: wait for it.".into());
         }
+        let window = self.gfx.as_ref().and_then(|gfx| self.window_hidden.minimized_for_mute(&gfx.window));
+        if window == Some(true) {
+            return Err("The viewer is minimized and draws nothing: ask the user to open its window, even behind others.".into());
+        }
         let turn = prims::one_number(arguments, "angle", -360.0, 360.0)?;
         let rise = number(arguments, "elevation", 20.0, -89.0, 89.0)?.to_radians();
         let asked = prims::one_number(arguments, "distance", 0.2, 100.0)?;

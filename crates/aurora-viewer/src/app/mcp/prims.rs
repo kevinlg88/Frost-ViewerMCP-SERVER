@@ -207,9 +207,23 @@ fn shape_value(volume: &VolumeParams) -> Value {
     value
 }
 
-fn face_value(index: usize, face: &TextureFace, show_texture: bool) -> Value {
+fn same_looks(faces: impl Iterator<Item = (usize, Value)>) -> Vec<Value> {
+    let mut groups: Vec<(Vec<usize>, Value)> = Vec::new();
+    for (index, look) in faces {
+        match groups.iter_mut().find(|(_, known)| *known == look) {
+            Some((indexes, _)) => indexes.push(index),
+            None => groups.push((vec![index], look)),
+        }
+    }
+    let row = |(indexes, mut look): (Vec<usize>, Value)| {
+        look["faces"] = json!(indexes);
+        look
+    };
+    groups.into_iter().map(row).collect()
+}
+
+fn face_value(face: &TextureFace, show_texture: bool) -> Value {
     json!({
-        "face": index,
         "color": ([face.color[0], face.color[1], face.color[2]].map(|c| round(c, 1000.0))),
         "alpha": round(face.color[3], 1000.0),
         "glow": round(face.glow, 1000.0),
@@ -328,7 +342,7 @@ impl App {
         let count = self.build.num_faces(&self.world, index);
         let faces: Vec<Value> =
             o.te.as_deref()
-                .map(|te| (0..count).map(|face| face_value(face, te.face(face), full)).collect())
+                .map(|te| same_looks((0..count).map(|face| (face, face_value(te.face(face), full)))))
                 .unwrap_or_default();
         let pbr: Vec<u8> = o.extra.render_materials.iter().map(|(face, _)| *face).collect();
         let mut value = json!({
@@ -347,6 +361,16 @@ impl App {
             value.extend(shape);
         }
         Ok(value)
+    }
+
+    pub(super) fn mcp_face_texture(&self, index: usize, face: usize) -> Result<Uuid, String> {
+        let o = self.world.objects.get(index).ok_or("The object is gone.")?;
+        let root = self.world.objects.get(crate::build::root_of(&self.world, index)).unwrap_or(o);
+        if root.update_flags & FULL_RIGHTS != FULL_RIGHTS {
+            return Err("The texture of an object without full permissions is not shown.".into());
+        }
+        let entry = o.te.as_deref().ok_or("The viewer does not know that prim's faces yet.")?;
+        Ok(entry.face(face).texture)
     }
 
     pub(super) fn mcp_get(&mut self, arguments: &Value) -> ToolResult {
@@ -530,6 +554,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn faces_with_the_same_look_share_one_row() {
+        let rows = same_looks([(0, json!({ "glow": 0 })), (1, json!({ "glow": 1 })), (2, json!({ "glow": 0 }))].into_iter());
+        assert_eq!(
+            rows,
+            vec![json!({ "glow": 0, "faces": [0, 2] }), json!({ "glow": 1, "faces": [1] })]
+        );
+    }
 
     #[test]
     fn degrees_turn_like_lsl() {

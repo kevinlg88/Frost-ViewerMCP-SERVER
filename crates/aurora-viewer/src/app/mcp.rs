@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 mod finish;
+mod folders;
 mod market;
 mod notes;
 mod objects;
@@ -18,6 +19,7 @@ mod photo;
 mod place;
 mod prims;
 mod talk;
+mod textures;
 mod trash;
 use objects::{Known, Label, Offer, sale};
 
@@ -117,6 +119,8 @@ enum Stage {
     Place(place::Step),
     Note(notes::Step),
     Finish(finish::Step),
+    Folder(folders::Step),
+    Texture(textures::Step),
     Package(market::Package),
     Trash {
         bin: trash::Bin,
@@ -223,6 +227,7 @@ impl Stage {
             Stage::Note(step) => step.limit(),
             Stage::Place(step) => step.limit(),
             Stage::Photo(step) => step.limit(),
+            Stage::Texture(step) => step.limit(),
             Stage::Talk(step) => step.limit(),
             Stage::Contents { .. } => CONTENTS_DEADLINE,
             Stage::Rez { .. } => REZ_DEADLINE,
@@ -233,6 +238,7 @@ impl Stage {
             | Stage::Market { .. }
             | Stage::ReadBack { .. }
             | Stage::Package(_)
+            | Stage::Folder(_)
             | Stage::Trash { .. }
             | Stage::Taken { .. }
             | Stage::Edit { .. }
@@ -262,9 +268,11 @@ impl Stage {
             Stage::Trash { .. } => "Not everything was confirmed in the Trash in time. Check what is left before retrying.",
             Stage::Talk(_) => "The region did not confirm whether the script runs. List the contents before retrying.",
             Stage::Photo(_) => "The photo was not ready in time.",
+            Stage::Texture(_) => "The texture did not arrive in time.",
             Stage::Place(step) => step.late(),
             Stage::Note(step) => step.late(),
             Stage::Finish(step) => step.late(),
+            Stage::Folder(_) => "The change was not confirmed in time. Look with inventory_list before retrying.",
             Stage::Package(_) => "The folder was not confirmed in time. Look with marketplace_listings before retrying.",
             Stage::Taken { .. } => "The copy did not show up in the inventory in time. Search for it before retrying.",
             Stage::Paint { .. } => "The region did not confirm the new look. Check it with object_get before retrying.",
@@ -694,6 +702,12 @@ impl App {
             tools::OBJECT_UNLINK => self.mcp_ask_unlink(arguments),
             tools::OBJECT_SET_SALE => self.mcp_sale(arguments),
             tools::TRASH => self.mcp_trash(arguments),
+            tools::FOLDER_CREATE => self.mcp_folder_create(arguments),
+            tools::INVENTORY_MOVE => self.mcp_move(arguments),
+            tools::INVENTORY_COPY => self.mcp_copy(arguments),
+            tools::TEXTURE_VIEW => self.mcp_texture_view(arguments),
+            tools::SCRIPT_SAY => self.mcp_say(arguments).map(|v| Next::Done(Ok(v))),
+            tools::OFFER_ACCEPT => self.mcp_accept_offer(arguments).map(|v| Next::Done(Ok(v))),
             tools::SCRIPT_MESSAGES => self.mcp_messages(arguments),
             tools::OBJECT_TOUCH => self.mcp_touch(arguments).map(|v| Next::Done(Ok(v))),
             tools::SCRIPT_MENU_ANSWER => self.mcp_answer_menu(arguments).map(|v| Next::Done(Ok(v))),
@@ -784,6 +798,8 @@ impl App {
             Stage::Note(step) => self.mcp_note_step(step),
             Stage::Finish(step) => self.mcp_finish_step(step),
             Stage::Package(package) => self.mcp_packaged(package),
+            Stage::Folder(step) => self.mcp_folder_step(step),
+            Stage::Texture(step) => self.mcp_texture_step(step),
             Stage::Taken { before, folder } => self.mcp_taken(before, folder),
             Stage::Link { root, order } => self.mcp_linked(root, order),
             Stage::Unlink { prims } => self.mcp_unlinked(prims),
@@ -1755,6 +1771,7 @@ impl App {
                 owner,
             });
         } else if let Some(index) = self.world.objects.index_of_uuid(&target.object) {
+            self.mcp_drop_menus(target.object);
             self.build.request_contents(&self.world, index, true);
             self.flush_build();
         }
