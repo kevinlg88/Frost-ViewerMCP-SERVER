@@ -1272,6 +1272,11 @@ impl Camera {
         }
     }
 
+    pub fn look_from(&mut self, eye: Vec3, focus: Vec3, agent: &mut AgentState, s: &CameraSettings) {
+        self.set_focus_on_avatar(false, true, true, agent, s);
+        self.set_camera_pos_and_focus(eye, focus, None, s);
+    }
+
     /// Context menu "Zoom" (handle_look_at_selection "zoom"): the focus stays
     /// attached to `object` when there is one, so the camera follows it as
     /// it moves (TrackFocusObject).

@@ -12,7 +12,9 @@ use uuid::Uuid;
 
 mod market;
 mod objects;
+mod photo;
 mod prims;
+mod talk;
 mod trash;
 use objects::{Known, Label, Offer, sale};
 
@@ -104,6 +106,8 @@ enum Stage {
         at: Instant,
         want: market::Want,
     },
+    Talk(talk::Step),
+    Photo(photo::Step),
     Package(market::Package),
     Trash {
         bin: trash::Bin,
@@ -206,6 +210,8 @@ impl Stage {
     fn limit(&self) -> Duration {
         match self {
             Stage::Names { .. } => NAMES_DEADLINE,
+            Stage::Photo(step) => step.limit(),
+            Stage::Talk(step) => step.limit(),
             Stage::Contents { .. } => CONTENTS_DEADLINE,
             Stage::Rez { .. } => REZ_DEADLINE,
             Stage::Add { .. }
@@ -242,6 +248,8 @@ impl Stage {
                 "The Marketplace did not confirm the change in time. Use marketplace_listings before retrying."
             }
             Stage::Trash { .. } => "Not everything was confirmed in the Trash in time. Check what is left before retrying.",
+            Stage::Talk(_) => "The region did not confirm whether the script runs. List the contents before retrying.",
+            Stage::Photo(_) => "The photo was not ready in time.",
             Stage::Package(_) => "The folder was not confirmed in time. Look with marketplace_listings before retrying.",
             Stage::Taken { .. } => "The copy did not show up in the inventory in time. Search for it before retrying.",
             Stage::Paint { .. } => "The region did not confirm the new look. Check it with object_get before retrying.",
@@ -291,6 +299,7 @@ pub(super) struct Mcp {
     known: HashMap<Uuid, Known>,
     slm_asked: Option<aurora_net::slm::SlmRequest>,
     slm_reply: Option<aurora_net::slm::SlmReply>,
+    shutter: photo::Shutter,
 }
 
 impl Mcp {
@@ -656,6 +665,11 @@ impl App {
             tools::OBJECT_UNLINK => self.mcp_ask_unlink(arguments),
             tools::OBJECT_SET_SALE => self.mcp_sale(arguments),
             tools::TRASH => self.mcp_trash(arguments),
+            tools::SCRIPT_MESSAGES => self.mcp_messages(arguments),
+            tools::OBJECT_TOUCH => self.mcp_touch(arguments).map(|v| Next::Done(Ok(v))),
+            tools::SCRIPT_MENU_ANSWER => self.mcp_answer_menu(arguments).map(|v| Next::Done(Ok(v))),
+            tools::SCRIPT_CONTROL => self.mcp_script_control(arguments),
+            tools::SCENE_PHOTO => self.mcp_photo(arguments),
             tools::RENAME => self.mcp_rename(arguments),
             tools::SET_NEXT_OWNER => self.mcp_ask_rights(arguments),
             tools::SCRIPT_READ => self.mcp_read(arguments),
@@ -666,9 +680,10 @@ impl App {
         result.unwrap_or_else(|reason| Next::Done(Err(reason)))
     }
 
-    fn mcp_late(&self, stage: Stage, arguments: &Value) -> Next {
+    fn mcp_late(&mut self, stage: Stage, arguments: &Value) -> Next {
         match stage {
             Stage::Names { .. } => Next::Done(self.mcp_objects(arguments)),
+            Stage::Photo(_) => Next::Done(self.mcp_photo_late()),
             Stage::Edit { object, wanted, before } => self.mcp_edited(object, wanted, before, true),
             stage => Next::Done(Err(stage.late().into())),
         }
@@ -723,6 +738,8 @@ impl App {
             Stage::Market { want } => self.mcp_market_written(want),
             Stage::ReadBack { at, want } => self.mcp_market_read_back(at, want),
             Stage::Trash { bin, request } => self.mcp_trashed(bin, request),
+            Stage::Talk(step) => self.mcp_talk(step),
+            Stage::Photo(step) => self.mcp_photo_step(step),
             Stage::Package(package) => self.mcp_packaged(package),
             Stage::Taken { before, folder } => self.mcp_taken(before, folder),
             Stage::Link { root, order } => self.mcp_linked(root, order),

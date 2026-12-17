@@ -40,14 +40,23 @@ pub(crate) fn handle(body: &[u8], shared: &Shared) -> Option<Value> {
                 return Some(error(id, -32602, "Unknown tool"));
             }
             let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let (text, failed) = match shared.call(name, arguments) {
-                Ok(value) => (serde_json::to_string_pretty(&value).unwrap_or_default(), false),
-                Err(reason) => (reason, true),
+            let (content, failed) = match shared.call(name, arguments) {
+                Ok(value) => (content(value), false),
+                Err(reason) => (json!([{ "type": "text", "text": reason }]), true),
             };
-            success(id, json!({ "content": [{ "type": "text", "text": text }], "isError": failed }))
+            success(id, json!({ "content": content, "isError": failed }))
         }
         _ => error(id, -32601, "Method not found"),
     })
+}
+
+fn content(mut value: Value) -> Value {
+    let image = value.as_object_mut().and_then(|fields| fields.remove(crate::IMAGE));
+    let mut blocks = vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default() })];
+    if let Some(data) = image {
+        blocks.push(json!({ "type": "image", "data": data, "mimeType": "image/jpeg" }));
+    }
+    Value::Array(blocks)
 }
 
 fn success(id: &Value, result: Value) -> Value {

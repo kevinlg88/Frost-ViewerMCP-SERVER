@@ -68,14 +68,6 @@ fn state_text(listed: bool) -> &'static str {
     if listed { "no ar" } else { "fora do ar" }
 }
 
-fn switch(arguments: &Value, name: &str) -> Result<Option<bool>, String> {
-    match &arguments[name] {
-        Value::Null => Ok(None),
-        Value::Bool(on) => Ok(Some(*on)),
-        _ => Err(format!("{name} must be true or false.")),
-    }
-}
-
 impl App {
     pub(super) fn mcp_worn(&self) -> HashSet<Uuid> {
         crate::ui::appearance::items::worn_labels(&self.world).into_keys().collect()
@@ -145,7 +137,7 @@ impl App {
     pub(super) fn mcp_market_update(&mut self, arguments: &Value) -> Result<Next, String> {
         let folder = required_id(arguments, "listing_folder_id")?;
         let version = optional_id(arguments, "version_folder_id")?;
-        let listed = switch(arguments, "listed")?;
+        let listed = prims::switch(arguments, "listed")?;
         if version.is_none() && listed.is_none() {
             return Err("Give version_folder_id, listed or both.".into());
         }

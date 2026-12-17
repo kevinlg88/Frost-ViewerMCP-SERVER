@@ -172,6 +172,7 @@ pub mod group_ban_all;
 pub mod group_data;
 pub mod group_money;
 pub mod groups;
+pub mod heard;
 pub mod home;
 pub mod hover_height;
 pub mod hud_lock;
@@ -750,6 +751,7 @@ pub struct World {
     /// Objects' Debug and OwnerSay lines for the editor sync's run-time
     /// events (`crate::editor_sync`).
     pub editor_sync_chat: crate::editor_sync::ChatTap,
+    pub heard: heard::Heard,
     pub sun: Option<(SunInfo, Instant)>,
     pub agent: AgentState,
     /// Session-only UI readback of the active avatar follow.
@@ -1360,6 +1362,7 @@ impl World {
             nearby_history: Default::default(),
             script_debug: script_debug::Messages::default(),
             editor_sync_chat: Default::default(),
+            heard: Default::default(),
             sun: None,
             agent: AgentState::default(),
             following_avatar: None,
@@ -5824,6 +5827,7 @@ impl World {
         // forwardChatToIDE, where processChat sends it: after the filters,
         // before the debug window takes its lines
         self.editor_sync_chat.offer(&c);
+        self.heard.offer(&c, self.agent_id);
         if self.script_debug.route(&c, self.agent_id, Instant::now()) || self.anti_spam_chat(&c) {
             return;
         }

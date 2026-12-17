@@ -118,6 +118,16 @@ fn a_call_reaches_the_viewer_and_its_answer_comes_back() {
     let reply = result(&client.join().expect("client"));
     assert_eq!(reply["result"]["isError"], true);
 
+    let client = ask(tools::SCENE_PHOTO);
+    wait().finish(Ok(json!({ "width": 2, IMAGE: "QUJD" })));
+    let reply = result(&client.join().expect("client"));
+    let text = reply["result"]["content"][0]["text"].as_str().expect("text");
+    assert!(text.contains("width") && !text.contains("QUJD"));
+    assert_eq!(
+        reply["result"]["content"][1],
+        json!({ "type": "image", "data": "QUJD", "mimeType": "image/jpeg" })
+    );
+
     let unknown = result(&post(port, "", TOKEN, &message("tools/call", json!({ "name": "pay" }))));
     assert_eq!(unknown["error"]["code"], -32602);
 }

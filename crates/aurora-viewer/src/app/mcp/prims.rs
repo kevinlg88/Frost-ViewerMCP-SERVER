@@ -63,7 +63,7 @@ impl Wanted {
     }
 }
 
-fn numbers<const N: usize>(arguments: &Value, name: &str, least: f32, most: f32) -> Result<Option<[f32; N]>, String> {
+pub(super) fn numbers<const N: usize>(arguments: &Value, name: &str, least: f32, most: f32) -> Result<Option<[f32; N]>, String> {
     if arguments[name].is_null() {
         return Ok(None);
     }
@@ -80,14 +80,14 @@ fn numbers<const N: usize>(arguments: &Value, name: &str, least: f32, most: f32)
     Ok(Some(out))
 }
 
-fn one_number(arguments: &Value, name: &str, least: f32, most: f32) -> Result<Option<f32>, String> {
+pub(super) fn one_number(arguments: &Value, name: &str, least: f32, most: f32) -> Result<Option<f32>, String> {
     if arguments[name].is_null() {
         return Ok(None);
     }
     number(arguments, name, 0.0, least, most).map(Some)
 }
 
-fn switch(arguments: &Value, name: &str) -> Result<Option<bool>, String> {
+pub(super) fn switch(arguments: &Value, name: &str) -> Result<Option<bool>, String> {
     match &arguments[name] {
         Value::Null => Ok(None),
         Value::Bool(on) => Ok(Some(*on)),
@@ -295,7 +295,7 @@ impl Paint {
     }
 }
 
-fn chosen_faces(arguments: &Value, count: usize) -> Result<Vec<usize>, String> {
+pub(super) fn chosen_faces(arguments: &Value, count: usize) -> Result<Vec<usize>, String> {
     if arguments["faces"].is_null() {
         return Ok((0..count).collect());
     }
@@ -344,7 +344,7 @@ impl App {
         self.mcp_prim(index)
     }
 
-    fn mcp_changeable(&self, object: Uuid) -> Result<usize, String> {
+    pub(super) fn mcp_changeable(&self, object: Uuid) -> Result<usize, String> {
         let index = self.mcp_editable(object)?;
         if !self.world.rlva_can_edit(index) {
             return Err("A restriction (RLVa) forbids editing that object now.".into());

@@ -17,6 +17,8 @@ const MAX_CONNECTIONS: usize = 16;
 const MAX_WAITING_CALLS: usize = 32;
 const CALL_TIMEOUT: Duration = Duration::from_secs(170);
 
+pub const IMAGE: &str = "_image_jpeg";
+
 pub type ToolResult = Result<Value, String>;
 
 pub struct Call {

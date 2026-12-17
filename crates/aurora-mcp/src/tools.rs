@@ -21,6 +21,11 @@ pub const OBJECT_LINK: &str = "object_link";
 pub const OBJECT_UNLINK: &str = "object_unlink";
 pub const OBJECT_SET_SALE: &str = "object_set_sale";
 pub const TRASH: &str = "trash";
+pub const SCRIPT_MESSAGES: &str = "script_messages";
+pub const OBJECT_TOUCH: &str = "object_touch";
+pub const SCRIPT_MENU_ANSWER: &str = "script_menu_answer";
+pub const SCRIPT_CONTROL: &str = "script_control";
+pub const SCENE_PHOTO: &str = "scene_photo";
 pub const RENAME: &str = "rename";
 pub const SET_NEXT_OWNER: &str = "set_next_owner";
 pub const SCRIPT_READ: &str = "script_read";
@@ -49,6 +54,11 @@ const ALL: &[&str] = &[
     OBJECT_UNLINK,
     OBJECT_SET_SALE,
     TRASH,
+    SCRIPT_MESSAGES,
+    OBJECT_TOUCH,
+    SCRIPT_MENU_ANSWER,
+    SCRIPT_CONTROL,
+    SCENE_PHOTO,
     RENAME,
     SET_NEXT_OWNER,
     SCRIPT_READ,
@@ -292,6 +302,61 @@ pub fn list() -> Vec<Value> {
             json!({
                 "item_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "minItems": 1, "maxItems": 20, "description": "Inventory items or folders" },
                 "object_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "minItems": 1, "maxItems": 20, "description": "Rezzed objects, by their root prims" },
+            }),
+            &[],
+        ),
+        tool(
+            SCRIPT_MESSAGES,
+            "Read what the user's own objects said (llOwnerSay, llSay and so on) and their script errors, with the menus they have open. \
+             Never shows what residents or other people's objects say. Pass next_after from an earlier answer as after to get only what is new.",
+            true,
+            json!({
+                "object_id": id("Only this object, its root or one prim"),
+                "after": { "type": "integer", "minimum": 0, "description": "Only messages after this number" },
+                "wait_seconds": { "type": "number", "minimum": 0, "maximum": 60, "description": "Wait this long for something to arrive (default 0)" },
+            }),
+            &[],
+        ),
+        tool(
+            OBJECT_TOUCH,
+            "Touch (click) one of the user's own objects, as a click in world. Then call script_messages with the next_after it returns.",
+            false,
+            json!({
+                "object_id": id("The prim to touch, rezzed or worn"),
+                "face": { "type": "integer", "minimum": 0, "description": "Touch the middle of this face; leave out when the script does not care" },
+            }),
+            &["object_id"],
+        ),
+        tool(
+            SCRIPT_MENU_ANSWER,
+            "Press a button of a menu that one of the user's own objects opened, or send the text it asks for.",
+            false,
+            json!({
+                "menu_id": { "type": "integer", "minimum": 0, "description": "As script_messages lists it" },
+                "answer": text("The button's exact label, or the text when wants_text"),
+            }),
+            &["menu_id", "answer"],
+        ),
+        tool(
+            SCRIPT_CONTROL,
+            "Start, stop or reset a script inside one of the user's prims. Call object_contents first. A reset loses the script's memory.",
+            false,
+            json!({
+                "object_id": id("The prim that holds the script"),
+                "item_id": id("The script, as object_contents names it"),
+                "action": { "type": "string", "enum": ["start", "stop", "reset"] },
+            }),
+            &["object_id", "item_id", "action"],
+        ),
+        tool(
+            SCENE_PHOTO,
+            "Take a picture of the world as the viewer draws it, without the interface. With object_id, the camera goes to frame one of the \
+             user's objects and returns behind the avatar afterwards. Without it, the picture is what the camera sees now.",
+            true,
+            json!({
+                "object_id": id("The user's object to frame; its root frames all of it"),
+                "angle": { "type": "number", "minimum": -360, "maximum": 360, "description": "Where the camera stands around it, in degrees: 0 is +X (east), 90 is +Y (north). Default: the side it is on" },
+                "elevation": { "type": "number", "minimum": -89, "maximum": 89, "description": "Degrees above the object (default 20)" },
             }),
             &[],
         ),

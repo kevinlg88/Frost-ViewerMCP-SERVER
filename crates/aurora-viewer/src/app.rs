@@ -15370,6 +15370,7 @@ impl App {
         //     }
         // }
         self.report_abuse_capture(&mut gfx.renderer);
+        self.mcp_photo_request(&mut gfx.renderer);
         // Control is Command for key events on macOS. Leave pointer
         // modifiers and ModifiersChanged alone (Command-click stays distinct).
         crate::keybinds::adopt_mac_control_keys(&mut raw.events, cfg!(target_os = "macos"));
@@ -16763,6 +16764,7 @@ impl App {
         // }
         self.director_recorded(&mut gfx.renderer);
         self.report_abuse_captured(&mut gfx.renderer);
+        self.mcp_photo_taken(&mut gfx.renderer);
         if self.inventory_images.capturing.is_some()
             && let Some((w, h, pixels)) = gfx.renderer.captured.take()
             && let Some(request) = self.inventory_images.capturing.take()
