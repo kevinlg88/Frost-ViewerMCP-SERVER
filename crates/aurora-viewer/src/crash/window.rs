@@ -749,13 +749,15 @@ mod tests {
         ))
         .unwrap();
         let fresh = Sending::new(&dir, &record);
-        assert_eq!((fresh.sent, fresh.preview), (None, true));
+        assert_eq!((fresh.sent, fresh.preview), (None, super::super::REPORT_TO_AURORA));
         std::fs::write(dir.join("sent.txt"), "812").unwrap();
         let sending = Sending::new(&dir, &record);
-        assert_eq!(
-            (sending.sent, sending.mode, sending.preview),
-            (Some(812), CrashReports::Always, false)
-        );
+        let expected = if super::super::REPORT_TO_AURORA {
+            CrashReports::Always
+        } else {
+            CrashReports::Never
+        };
+        assert_eq!((sending.sent, sending.mode, sending.preview), (Some(812), expected, false));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
