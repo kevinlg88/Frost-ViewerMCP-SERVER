@@ -144,3 +144,56 @@ fn the_token_is_kept_between_starts_and_replaced_when_damaged() {
     assert!(valid_token(&second) && second != first);
     std::fs::remove_dir_all(&folder).expect("clean up");
 }
+
+#[test]
+fn the_viewer_knows_which_program_talked_to_it() {
+    let server = server();
+    assert_eq!(server.client(), None);
+    post(
+        server.port(),
+        "",
+        "",
+        &message("initialize", json!({ "clientInfo": { "name": "stranger" } })),
+    );
+    assert_eq!(server.client(), None, "a program without the key is never shown");
+    let name = format!("claude\n-code{}", "x".repeat(200));
+    post(
+        server.port(),
+        "",
+        TOKEN,
+        &message("initialize", json!({ "clientInfo": { "name": name } })),
+    );
+    let first = server.client().expect("client");
+    assert!(first.name.starts_with("claude-code") && first.name.chars().count() == CLIENT_NAME);
+    post(server.port(), "", TOKEN, &message("ping", json!({})));
+    let second = server.client().expect("client");
+    assert!(second.name == first.name && second.seen >= first.seen);
+}
+
+#[test]
+fn a_new_key_replaces_the_old_one() {
+    let folder = std::env::temp_dir().join(format!("frost-mcp-key-{}", uuid::Uuid::new_v4()));
+    let path = folder.join("token");
+    let first = load_or_create_token(&path).expect("first");
+    assert_eq!(load_or_create_token(&path).expect("again"), first);
+    let second = replace_token(&path).expect("second");
+    assert_ne!(first, second);
+    assert_eq!(load_or_create_token(&path).expect("kept"), second);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn every_program_gets_its_address_and_key() {
+    use setup::Program;
+    for program in Program::ALL {
+        let text = program.snippet(17800, TOKEN);
+        assert!(
+            text.contains("http://127.0.0.1:17800/mcp") && text.contains(&format!("Bearer {TOKEN}")),
+            "{text}"
+        );
+    }
+    let json = |program: Program| serde_json::from_str::<Value>(&program.snippet(1, TOKEN)).expect("json");
+    assert_eq!(json(Program::Cursor)["mcpServers"]["frost-viewer"]["url"], "http://127.0.0.1:1/mcp");
+    assert_eq!(json(Program::VsCode)["servers"]["frost-viewer"]["type"], "http");
+    assert!(!setup::masked(TOKEN).contains(&TOKEN[..8]));
+}

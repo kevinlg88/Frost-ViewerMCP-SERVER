@@ -711,9 +711,26 @@ pub fn toast_gap(gap: f32) -> f32 {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpAccess {
+    pub enabled: bool,
+    pub port: u16,
+}
+
+impl Default for McpAccess {
+    fn default() -> Self {
+        McpAccess {
+            enabled: false,
+            port: aurora_mcp::DEFAULT_PORT,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub mcp: McpAccess,
     pub update_mode: crate::updater::Mode,
     /// Stable releases only, or also the betas built every night
     /// (Preferences › Language and updates).
@@ -2923,6 +2940,7 @@ impl Default for Settings {
             custom_language_file: String::new(),
             browser_home_page: crate::ui::web_browser::DEFAULT_HOME.into(),
             browser_behavior: BrowserBehavior::default(),
+            mcp: McpAccess::default(),
             show_bug_report: false,
             show_stand_fly_panel: true,
             show_huds: true,

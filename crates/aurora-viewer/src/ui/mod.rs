@@ -116,6 +116,7 @@ pub mod looks_editor;
 pub mod map_tiles;
 pub mod marketplace;
 pub mod marketplace_listings;
+pub mod mcp;
 pub mod media;
 pub mod media_filter;
 pub mod media_pack;
@@ -316,6 +317,7 @@ pub struct Panels {
     /// "About Aurora Viewer" (Help menu): the version, the system
     /// information and the licences.
     pub about: bool,
+    pub mcp: bool,
     /// World › Stream title (kept in `audio.stream_title_window`), and its
     /// history.
     pub stream_title: bool,
@@ -408,6 +410,7 @@ impl Panels {
             omnifilter: false,
             conversation_log: false,
             about: false,
+            mcp: false,
             stream_title: settings.audio.stream_title_window,
             stream_title_history: false,
             camera_controls: settings.show_camera_controls,

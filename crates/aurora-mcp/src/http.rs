@@ -66,6 +66,7 @@ pub(crate) fn serve(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
     if let Some(status) = refusal(&head, shared) {
         return answer(&mut stream, status, "");
     }
+    shared.seen(None);
     let Some(length) = head.header("content-length").and_then(|v| v.parse::<usize>().ok()) else {
         return answer(&mut stream, 411, "");
     };

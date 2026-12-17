@@ -1991,6 +1991,9 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             }
         });
     }
+    menu::identified(ui, "mcp", |ui| {
+        flip_window(ui, p, "robot", aurora_i18n::tr!("mcp-title"), super::mcp::WINDOW, &mut panels.mcp)
+    });
     menu::command(ui, p, "common-help").submenu("help-circle-filled", aurora_i18n::tr!("common-help"), true, |ui| {
         // menu_viewer.xml: the viewer's wiki and the grid's help first, then
         // Check Grid status before the reports. The wiki is the project's

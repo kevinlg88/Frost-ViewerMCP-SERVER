@@ -199,9 +199,9 @@ impl App {
         }
         let permissions: Permissions = self.settings.imports.permissions();
         let lines = vec![
-            format!("Textura: {} ({} x {})", draft.name, size.0, size.1),
-            format!("Custa L${cost}, cobrados da sua conta agora."),
-            format!("Próximo dono: {}", rights_text(permissions.next_owner)),
+            aurora_i18n::tr!("mcp-line-texture", name = format!("{} ({} x {})", draft.name, size.0, size.1)),
+            aurora_i18n::tr!("mcp-line-cost", cost = cost.to_string()),
+            aurora_i18n::tr!("mcp-line-next-owner", rights = rights_text(permissions.next_owner)),
         ];
         let upload = Request {
             kind: Kind::Texture,
@@ -215,7 +215,7 @@ impl App {
         Ok(Next::Enter(Stage::Ask {
             id: Uuid::new_v4(),
             action: Action::Upload(Box::new(upload)),
-            title: "Claude quer enviar uma textura".into(),
+            title: aurora_i18n::tr!("mcp-ask-upload").into(),
             lines,
         }))
     }
@@ -284,7 +284,11 @@ impl App {
                     Next::Done(match *result {
                         Ok(receipt) => {
                             let row = self.mcp_item(&receipt.item);
-                            self.mcp_notice(format!("Claude enviou {} por L${}", receipt.item.name, receipt.cost));
+                            self.mcp_notice(aurora_i18n::tr!(
+                                "mcp-did-upload",
+                                name = receipt.item.name.clone(),
+                                cost = receipt.cost.to_string()
+                            ));
                             self.world.inventory.add_items(vec![receipt.item]);
                             Ok(json!({ "paid": receipt.cost, "item": row }))
                         }

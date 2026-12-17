@@ -1,21 +1,23 @@
 mod http;
 mod protocol;
+pub mod setup;
 pub mod tools;
 
 use serde_json::Value;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_PORT: u16 = 17717;
 const MAX_CONNECTIONS: usize = 16;
 const MAX_WAITING_CALLS: usize = 32;
 const CALL_TIMEOUT: Duration = Duration::from_secs(170);
+const CLIENT_NAME: usize = 40;
 
 pub const IMAGE: &str = "_image_jpeg";
 
@@ -33,15 +35,34 @@ impl Call {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Client {
+    pub name: String,
+    pub seen: Instant,
+}
+
 struct Shared {
     token: String,
     port: u16,
     calls: SyncSender<Call>,
     stop: AtomicBool,
     connections: AtomicUsize,
+    client: Mutex<Option<Client>>,
 }
 
 impl Shared {
+    fn seen(&self, name: Option<&str>) {
+        let mut client = self.client.lock().unwrap_or_else(PoisonError::into_inner);
+        let client = client.get_or_insert_with(|| Client {
+            name: String::new(),
+            seen: Instant::now(),
+        });
+        client.seen = Instant::now();
+        if let Some(name) = name {
+            client.name = name.chars().filter(|c| !c.is_control()).take(CLIENT_NAME).collect();
+        }
+    }
+
     fn call(&self, tool: &str, arguments: Value) -> ToolResult {
         let (reply, answer) = sync_channel(1);
         let call = Call {
@@ -78,6 +99,7 @@ impl Server {
             calls: sender,
             stop: AtomicBool::new(false),
             connections: AtomicUsize::new(0),
+            client: Mutex::new(None),
         });
         let accepting = shared.clone();
         let thread = std::thread::Builder::new()
@@ -92,6 +114,14 @@ impl Server {
 
     pub fn port(&self) -> u16 {
         self.shared.port
+    }
+
+    pub fn token(&self) -> &str {
+        &self.shared.token
+    }
+
+    pub fn client(&self) -> Option<Client> {
+        self.shared.client.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub fn next_call(&self) -> Option<Call> {
@@ -150,6 +180,10 @@ pub fn load_or_create_token(path: &Path) -> io::Result<String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+    replace_token(path)
+}
+
+pub fn replace_token(path: &Path) -> io::Result<String> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }

@@ -69,7 +69,7 @@ pub(super) fn category(command: &str) -> Category {
             "ui-bars-communicate" => Communication,
             "common-world" | "vehicle-menu" => World,
             "common-build" | "common-contents" => Creation,
-            "common-advanced" => Advanced,
+            "common-advanced" | "mcp" => Advanced,
             "common-help" => Help,
             _ => Custom,
         };

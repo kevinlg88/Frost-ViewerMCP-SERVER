@@ -66,13 +66,13 @@ fn new_offer(arguments: &Value) -> Result<Offer, String> {
 }
 
 fn offer_text(offer: Offer) -> String {
-    let what = match offer.sell {
-        0 => return "não está à venda".into(),
-        1 => "o original",
-        2 => "uma cópia",
-        _ => "o conteúdo",
-    };
-    format!("vende {what} por L${}", offer.price)
+    let price = offer.price.to_string();
+    match offer.sell {
+        0 => aurora_i18n::tr!("mcp-sale-none").into(),
+        1 => aurora_i18n::tr!("mcp-sale-original", price = price),
+        2 => aurora_i18n::tr!("mcp-sale-copy", price = price),
+        _ => aurora_i18n::tr!("mcp-sale-contents", price = price),
+    }
 }
 
 fn new_label(arguments: &Value) -> Result<Label, String> {
@@ -280,7 +280,7 @@ impl App {
             }
         };
         if let Some((name, description)) = now.filter(|(name, description)| label.matches(name, description)) {
-            self.mcp_notice(format!("Claude mudou o nome ou a descrição de {name}"));
+            self.mcp_notice(aurora_i18n::tr!("mcp-did-relabel", name = name.clone()));
             reply["name"] = json!(name);
             reply["description"] = json!(description);
             return Next::Done(Ok(reply));
@@ -332,7 +332,7 @@ impl App {
             return Next::Wait(Stage::Taken { before, folder });
         };
         let (name, row) = (item.name.clone(), self.mcp_item(item));
-        self.mcp_notice(format!("Claude guardou uma cópia de {name} no inventário"));
+        self.mcp_notice(aurora_i18n::tr!("mcp-did-take-copy", name = name.clone()));
         Next::Done(Ok(row))
     }
 
@@ -370,16 +370,21 @@ impl App {
         if indices.iter().all(|index| self.mcp_children(*index).is_empty()) {
             return self.mcp_do_link(root, others);
         }
-        let mut lines = vec![format!("Raiz: {}", self.mcp_object_name(root))];
-        lines.extend(others.iter().take(8).map(|id| format!("Entra: {}", self.mcp_object_name(*id))));
+        let mut lines = vec![aurora_i18n::tr!("mcp-line-link-root", name = self.mcp_object_name(root))];
+        lines.extend(
+            others
+                .iter()
+                .take(8)
+                .map(|id| aurora_i18n::tr!("mcp-line-link-joins", name = self.mcp_object_name(*id))),
+        );
         if others.len() > 8 {
-            lines.push(format!("E mais {}.", others.len() - 8));
+            lines.push(aurora_i18n::tr!("mcp-line-and-more", count = others.len() - 8));
         }
-        lines.push("Já existe um linkset aí: os números dos links mudam, e scripts que dependem deles podem quebrar.".into());
+        lines.push(aurora_i18n::tr!("mcp-line-link-warning").into());
         Ok(Next::Enter(Stage::Ask {
             id: Uuid::new_v4(),
             action: Action::Link { root, others },
-            title: "Claude quer linkar objetos".into(),
+            title: aurora_i18n::tr!("mcp-ask-link").into(),
             lines,
         }))
     }
@@ -412,7 +417,7 @@ impl App {
         }
         self.world.objects.remember_link_order(root, &order);
         let name = self.mcp_object_name(root);
-        self.mcp_notice(format!("Claude linkou {} prims em {name}", order.len() + 1));
+        self.mcp_notice(aurora_i18n::tr!("mcp-did-link", name = name.clone(), count = order.len() + 1));
         Next::Done(Ok(json!({ "root_id": root, "prims": order.len() + 1, "child_prims": order })))
     }
 
@@ -447,22 +452,22 @@ impl App {
         let object = required_id(arguments, "object_id")?;
         let (_, prims) = self.mcp_unlinkable(object)?;
         let what = if prims.len() > 1 {
-            format!("Desmontar o linkset inteiro: {} prims", prims.len())
+            aurora_i18n::tr!("mcp-line-unlink-all", count = prims.len())
         } else {
-            "Tirar um prim do linkset".into()
+            aurora_i18n::tr!("mcp-line-unlink-one").into()
         };
         let index = self.mcp_object_allowed(object)?;
         let root = self.world.objects.get(crate::build::root_of(&self.world, index));
         let root = root.map_or(object, |o| o.full_id);
         let lines = vec![
-            format!("Objeto: {}", self.mcp_object_name(root)),
+            aurora_i18n::tr!("mcp-line-object", name = self.mcp_object_name(root)),
             what,
-            "Linkar de novo pode dar outra ordem, e scripts que dependem dos números dos links podem quebrar.".into(),
+            aurora_i18n::tr!("mcp-line-unlink-warning").into(),
         ];
         Ok(Next::Enter(Stage::Ask {
             id: Uuid::new_v4(),
             action: Action::Unlink { object },
-            title: "Claude quer deslinkar".into(),
+            title: aurora_i18n::tr!("mcp-ask-unlink").into(),
             lines,
         }))
     }
@@ -507,23 +512,26 @@ impl App {
             ));
         }
         let mut lines = vec![
-            format!("Objeto: {}", self.mcp_object_name(object)),
-            format!("Antes: {}", offer_text(known.offer)),
-            format!("Depois: {}", offer_text(offer)),
+            aurora_i18n::tr!("mcp-line-object", name = self.mcp_object_name(object)),
+            aurora_i18n::tr!("mcp-line-before", value = offer_text(known.offer)),
+            aurora_i18n::tr!("mcp-line-after", value = offer_text(offer)),
         ];
         if matches!(offer.sell, 1 | 2) {
-            lines.push(format!("Quem comprar recebe: {}", rights_text(known.next_owner_mask)));
+            lines.push(aurora_i18n::tr!(
+                "mcp-line-buyer-rights",
+                rights = rights_text(known.next_owner_mask)
+            ));
         }
         if offer.sell == 1 {
-            lines.push("Atenção: o objeto sai da sua posse quando alguém comprar.".into());
+            lines.push(aurora_i18n::tr!("mcp-line-sale-original").into());
         }
         if offer.sell != 0 && offer.price == 0 {
-            lines.push("Atenção: de graça, qualquer pessoa pode pegar.".into());
+            lines.push(aurora_i18n::tr!("mcp-line-sale-free").into());
         }
         Ok(Next::Enter(Stage::Ask {
             id: Uuid::new_v4(),
             action: Action::Sale { object, offer },
-            title: "Claude quer mudar uma venda".into(),
+            title: aurora_i18n::tr!("mcp-ask-sale").into(),
             lines,
         }))
     }

@@ -184,6 +184,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "reload",
     "repeat",
     "restore",
+    "robot",
     "rotate-2",
     "resize",
     "ripple",

@@ -117,22 +117,22 @@ impl App {
             .map(|id| {
                 let name = rules::name(inventory, *id);
                 if inventory.folders.contains_key(id) {
-                    format!("Pasta: {name} ({} itens dentro)", mp::count_items(inventory, *id))
+                    aurora_i18n::tr!("mcp-line-folder", name = name, count = mp::count_items(inventory, *id))
                 } else {
-                    format!("Item: {name}")
+                    aurora_i18n::tr!("mcp-line-item", name = name)
                 }
             })
             .collect();
         lines.extend(
             bin.objects
                 .iter()
-                .map(|id| format!("Objeto no chão: {}", self.mcp_object_name(*id))),
+                .map(|id| aurora_i18n::tr!("mcp-line-object-in-world", name = self.mcp_object_name(*id))),
         );
-        lines.push("Vai para a Trash do inventário. Dá para recuperar até você esvaziar a lixeira.".into());
+        lines.push(aurora_i18n::tr!("mcp-line-trash-recover").into());
         Ok(Next::Enter(Stage::Ask {
             id: Uuid::new_v4(),
             action: Action::Trash(bin),
-            title: "Claude quer mandar para a lixeira".into(),
+            title: aurora_i18n::tr!("mcp-ask-trash").into(),
             lines,
         }))
     }
@@ -182,7 +182,7 @@ impl App {
             return Next::Wait(Stage::Trash { bin, request });
         }
         let total = bin.entries.len() + bin.objects.len();
-        self.mcp_notice(format!("Claude mandou {total} para a lixeira"));
+        self.mcp_notice(aurora_i18n::tr!("mcp-did-trash", count = total));
         Next::Done(Ok(json!({ "in_trash": true, "item_ids": bin.entries, "object_ids": bin.objects })))
     }
 }

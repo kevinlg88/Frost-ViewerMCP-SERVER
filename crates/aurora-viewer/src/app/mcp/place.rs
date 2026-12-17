@@ -159,7 +159,11 @@ impl App {
         if self.appearance_ui.pending.is_none() && !self.inventory_ui.message.is_empty() {
             return Err(format!("Refused: {}", self.inventory_ui.message));
         }
-        self.mcp_notice(format!("Claude {} {name}", if on { "vestiu" } else { "tirou" }));
+        self.mcp_notice(if on {
+            aurora_i18n::tr!("mcp-did-wear", name = name.clone())
+        } else {
+            aurora_i18n::tr!("mcp-did-take-off", name = name.clone())
+        });
         Ok(Next::Enter(Stage::Place(Step::Worn { item, on })))
     }
 
@@ -197,7 +201,7 @@ impl App {
             }
             return Next::Wait(Stage::Place(Step::Arrive { before, at, alert }));
         };
-        self.mcp_notice("Claude colocou um objeto no chão".into());
+        self.mcp_notice(aurora_i18n::tr!("mcp-did-rez").into());
         let position = self.world.objects.get(index).map(|o| o.position.to_array());
         Next::Done(Ok(json!({ "object_id": object, "position": position })))
     }

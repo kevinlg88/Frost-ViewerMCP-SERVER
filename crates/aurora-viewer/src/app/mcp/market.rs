@@ -65,7 +65,11 @@ fn listing_value(listing: &Listing) -> Value {
 }
 
 fn state_text(listed: bool) -> &'static str {
-    if listed { "no ar" } else { "fora do ar" }
+    if listed {
+        aurora_i18n::tr!("mcp-state-listed")
+    } else {
+        aurora_i18n::tr!("mcp-state-unlisted")
+    }
 }
 
 impl App {
@@ -255,16 +259,21 @@ impl App {
         let mut lines: Vec<String> = items
             .iter()
             .take(ITEMS_SHOWN)
-            .map(|item| format!("Entrega: {} ({})", item.name, rights_text(item.next_owner_mask)))
+            .map(|item| {
+                aurora_i18n::tr!(
+                    "mcp-line-delivers",
+                    name = format!("{} ({})", item.name, rights_text(item.next_owner_mask))
+                )
+            })
             .collect();
         if items.len() > ITEMS_SHOWN {
-            lines.push(format!("E mais {} itens.", items.len() - ITEMS_SHOWN));
+            lines.push(aurora_i18n::tr!("mcp-line-and-more", count = items.len() - ITEMS_SHOWN));
         }
         if items
             .iter()
             .any(|item| item.next_owner_mask & perm::UNRESTRICTED == perm::UNRESTRICTED)
         {
-            lines.push("Atenção: há item que o comprador recebe com permissão total (full perm).".into());
+            lines.push(aurora_i18n::tr!("mcp-line-full-perm-item").into());
         }
         lines
     }
@@ -276,9 +285,9 @@ impl App {
         let version = self.mcp_listing_version(folder)?;
         self.mcp_audit(folder, 1)?;
         let name = self.mcp_folder_name(folder);
-        let mut lines = vec![format!("Anúncio: {name}")];
+        let mut lines = vec![aurora_i18n::tr!("mcp-line-listing", name = name.clone())];
         lines.extend(self.mcp_delivery_lines(version));
-        lines.push("Nasce fora do ar. Título, preço, descrição e fotos são preenchidos no site.".into());
+        lines.push(aurora_i18n::tr!("mcp-line-listing-born-off").into());
         let request = SlmRequest::Create {
             folder,
             name,
@@ -293,7 +302,7 @@ impl App {
         Ok(Next::Enter(Stage::Ask {
             id: Uuid::new_v4(),
             action: Action::Market { request, want },
-            title: "Claude quer criar um anúncio no Marketplace".into(),
+            title: aurora_i18n::tr!("mcp-ask-listing-create").into(),
             lines,
         }))
     }
@@ -325,15 +334,28 @@ impl App {
             self.mcp_audit(want.version, 2)?;
             count = self.mcp_stock(want.version)?;
         }
-        let mut lines = vec![format!("Anúncio: {} ({})", self.mcp_folder_name(folder), now.id)];
+        let mut lines = vec![aurora_i18n::tr!(
+            "mcp-line-listing",
+            name = format!("{} ({})", self.mcp_folder_name(folder), now.id)
+        )];
         if want.listed != now.is_listed {
-            lines.push(format!("De {} para {}.", state_text(now.is_listed), state_text(want.listed)));
+            lines.push(aurora_i18n::tr!(
+                "mcp-line-state-change",
+                before = state_text(now.is_listed),
+                after = state_text(want.listed)
+            ));
         } else {
-            lines.push(format!("Continua {}.", state_text(now.is_listed)));
+            lines.push(aurora_i18n::tr!("mcp-line-state-same", state = state_text(now.is_listed)));
         }
         if want.version != now.version {
-            lines.push(format!("Versão, antes: {}", self.mcp_folder_name(now.version)));
-            lines.push(format!("Versão, depois: {}", self.mcp_folder_name(want.version)));
+            lines.push(aurora_i18n::tr!(
+                "mcp-line-version-before",
+                name = self.mcp_folder_name(now.version)
+            ));
+            lines.push(aurora_i18n::tr!(
+                "mcp-line-version-after",
+                name = self.mcp_folder_name(want.version)
+            ));
         }
         if want.listed {
             lines.extend(self.mcp_delivery_lines(want.version));
@@ -351,7 +373,7 @@ impl App {
         Ok(Next::Enter(Stage::Ask {
             id: Uuid::new_v4(),
             action: Action::Market { request, want },
-            title: "Claude quer mudar um anúncio do Marketplace".into(),
+            title: aurora_i18n::tr!("mcp-ask-listing-change").into(),
             lines,
         }))
     }
@@ -395,10 +417,10 @@ impl App {
                 listing_value(listing)
             ));
         }
-        self.mcp_notice(format!(
-            "Claude mudou o anúncio {} ({})",
-            self.mcp_folder_name(want.folder),
-            state_text(listing.is_listed)
+        self.mcp_notice(aurora_i18n::tr!(
+            "mcp-did-change-listing",
+            name = self.mcp_folder_name(want.folder),
+            state = state_text(listing.is_listed)
         ));
         Ok(Next::Done(Ok(json!({ "changed": true, "listing": listing_value(listing) }))))
     }
@@ -511,7 +533,7 @@ impl App {
             .map(|item| json!({ "item_id": item.id, "name": item.name, "next_owner": rights(item.next_owner_mask) }))
             .collect();
         let name = self.mcp_folder_name(package.version);
-        self.mcp_notice(format!("Claude montou {name} em Marketplace Listings"));
+        self.mcp_notice(aurora_i18n::tr!("mcp-did-package", name = name.clone()));
         Next::Done(Ok(json!({
             "listing_folder_id": package.listing,
             "version_folder_id": package.version,

@@ -20,6 +20,8 @@ pub(crate) fn handle(body: &[u8], shared: &Shared) -> Option<Value> {
     let params = &message["params"];
     Some(match method {
         "initialize" => {
+            let info = &params["clientInfo"];
+            shared.seen(info["title"].as_str().or_else(|| info["name"].as_str()));
             let asked = params["protocolVersion"].as_str().unwrap_or_default();
             let version = VERSIONS.iter().find(|v| **v == asked).unwrap_or(&VERSIONS[0]);
             success(

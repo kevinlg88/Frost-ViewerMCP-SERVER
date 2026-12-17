@@ -257,7 +257,7 @@ impl App {
                     self.build.contents_changed(card.object);
                     self.mcp_list_again(card.object);
                 }
-                self.mcp_notice("Claude salvou um notecard".into());
+                self.mcp_notice(aurora_i18n::tr!("mcp-did-save-notecard").into());
                 Next::Done(Ok(
                     json!({ "item_id": card.item, "saved": true, "md5": md5, "backup_of_previous_text": backup }),
                 ))

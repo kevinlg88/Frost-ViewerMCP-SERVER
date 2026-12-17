@@ -312,7 +312,8 @@ enum Next {
 pub(super) struct Mcp {
     server: Option<Server>,
     retry_at: Option<Instant>,
-    failure_logged: bool,
+    failure: Option<String>,
+    window: crate::ui::mcp::Mcp,
     pending: Vec<Pending>,
     issued: HashSet<Uuid>,
     answers: HashMap<Uuid, Answer>,
@@ -345,12 +346,21 @@ fn data_folder() -> Option<PathBuf> {
     directories::UserDirs::new().map(|d| d.home_dir().join(".frost-viewer"))
 }
 
-fn configured_port(demo: bool) -> Option<u16> {
-    if std::env::var("FROST_MCP").is_ok_and(|v| v == "0") {
-        return None;
+fn key_file() -> Option<PathBuf> {
+    data_folder().map(|folder| folder.join("token"))
+}
+
+fn fixed_port(switch: Option<&str>, port: Option<&str>, demo: bool) -> Option<Option<u16>> {
+    if switch == Some("0") {
+        return Some(None);
     }
-    let chosen = std::env::var("FROST_MCP_PORT").ok().and_then(|v| v.parse().ok());
-    chosen.or((!demo).then_some(aurora_mcp::DEFAULT_PORT))
+    let port = port.and_then(|v| v.parse().ok());
+    (port.is_some() || demo).then_some(port)
+}
+
+fn port_from_outside(demo: bool) -> Option<Option<u16>> {
+    let read = |name: &str| std::env::var(name).ok();
+    fixed_port(read("FROST_MCP").as_deref(), read("FROST_MCP_PORT").as_deref(), demo)
 }
 
 fn text<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, String> {
@@ -461,7 +471,11 @@ fn rights_text(mask: u32) -> String {
         .filter(|(bit, _)| mask & bit != 0)
         .map(|(_, name)| name)
         .collect();
-    if names.is_empty() { "nenhuma".into() } else { names.join(", ") }
+    if names.is_empty() {
+        aurora_i18n::tr!("mcp-rights-none").into()
+    } else {
+        names.join(", ")
+    }
 }
 
 fn compile_target(arguments: &Value) -> Result<Option<CompileTarget>, String> {
@@ -654,25 +668,81 @@ impl App {
     }
 
     fn keep_mcp_server(&mut self) {
+        let settings = &self.settings.mcp;
+        let wanted = port_from_outside(self.demo).unwrap_or(settings.enabled.then_some(settings.port));
+        if self.mcp.server.as_ref().is_some_and(|server| Some(server.port()) != wanted) {
+            self.stop_mcp_server();
+        }
+        let Some(port) = wanted else {
+            self.mcp.failure = None;
+            return;
+        };
         let now = Instant::now();
         if self.mcp.server.is_some() || self.mcp.retry_at.is_some_and(|at| now < at) {
             return;
         }
         self.mcp.retry_at = Some(now + RESTART);
-        let (Some(port), Some(folder)) = (configured_port(self.demo), data_folder()) else {
-            return;
-        };
-        match aurora_mcp::load_or_create_token(&folder.join("token")).and_then(|token| Server::start(port, token)) {
+        let Some(key) = key_file() else { return };
+        match aurora_mcp::load_or_create_token(&key).and_then(|token| Server::start(port, token)) {
             Ok(server) => {
                 log::info!("mcp: listening on 127.0.0.1:{}", server.port());
                 self.mcp.server = Some(server);
-                self.mcp.failure_logged = false;
+                self.mcp.failure = None;
             }
-            Err(error) if !self.mcp.failure_logged => {
-                log::warn!("mcp: not started on port {port}: {error}");
-                self.mcp.failure_logged = true;
+            Err(error) => {
+                let reason = error.to_string();
+                if self.mcp.failure.as_ref() != Some(&reason) {
+                    log::warn!("mcp: not started on port {port}: {reason}");
+                    self.mcp.failure = Some(reason);
+                }
             }
-            Err(_) => {}
+        }
+    }
+
+    fn stop_mcp_server(&mut self) {
+        self.mcp.server = None;
+        self.mcp.pending.clear();
+        self.mcp.verdicts.clear();
+        self.mcp.retry_at = None;
+        self.mcp.failure = None;
+        log::info!("mcp: stopped");
+    }
+
+    fn mcp_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        use crate::ui::mcp::{Action, View};
+        if self.demo && self.frame_count == 600 && std::env::var_os("AURORA_DEMO_MCP").is_some() {
+            self.panels.mcp = true;
+        }
+        let fixed = port_from_outside(self.demo);
+        let server = self.mcp.server.as_ref();
+        let view = View {
+            enabled: fixed.map_or(self.settings.mcp.enabled, |port| port.is_some()),
+            fixed: fixed.is_some(),
+            port: fixed.flatten().unwrap_or(self.settings.mcp.port),
+            running: server.map(|server| (server.port(), server.token())),
+            failure: self.mcp.failure.as_deref(),
+            client: server.and_then(Server::client),
+        };
+        match self.mcp.window.show(ctx, p, &view, &mut self.panels.mcp) {
+            Some(Action::Enable(on)) => self.settings.mcp.enabled = on,
+            Some(Action::Port(port)) => {
+                self.settings.mcp.port = port;
+                self.mcp.retry_at = None;
+            }
+            Some(Action::NewKey) => {
+                self.replace_mcp_key();
+                return;
+            }
+            None => return,
+        }
+        self.settings.save();
+    }
+
+    fn replace_mcp_key(&mut self) {
+        let Some(key) = key_file() else { return };
+        match aurora_mcp::replace_token(&key) {
+            Ok(_) => self.stop_mcp_server(),
+            Err(error) => log::warn!("mcp: the new key was not written: {error}"),
         }
     }
 
@@ -1202,7 +1272,7 @@ impl App {
                 description: description.clone(),
             }));
         }
-        self.mcp_notice(format!("Claude criou o objeto {name}"));
+        self.mcp_notice(aurora_i18n::tr!("mcp-did-create-object", name = name.clone()));
         let reply = json!({ "object_id": object, "name": name, "description": description, "position": position.to_array() });
         self.mcp.names.insert(object, (name, description));
         Ok(reply)
@@ -1238,7 +1308,7 @@ impl App {
             self.send(NetCommand::Build(drop.command));
         }
         self.build.contents_changed(object);
-        self.mcp_notice(format!("Claude colocou {name} em um objeto"));
+        self.mcp_notice(aurora_i18n::tr!("mcp-did-add-item", name = name.clone()));
         Ok(Next::Enter(Stage::Add {
             object,
             before,
@@ -1294,14 +1364,17 @@ impl App {
         self.mcp_removable(object)?;
         let known = self.mcp_content(object, item)?;
         let lines = vec![
-            format!("Item: {} ({})", known.name, type_name(known.asset_type.into())),
-            format!("Objeto: {}", self.mcp_object_name(object)),
-            "A remoção é definitiva: o item não vai para a lixeira.".into(),
+            aurora_i18n::tr!(
+                "mcp-line-item",
+                name = format!("{} ({})", known.name, type_name(known.asset_type.into()))
+            ),
+            aurora_i18n::tr!("mcp-line-object", name = self.mcp_object_name(object)),
+            aurora_i18n::tr!("mcp-line-remove-final").into(),
         ];
         Ok(Next::Enter(Stage::Ask {
             id: Uuid::new_v4(),
             action: Action::Remove { object, item },
-            title: "Claude quer remover um item".into(),
+            title: aurora_i18n::tr!("mcp-ask-remove").into(),
             lines,
         }))
     }
@@ -1335,12 +1408,20 @@ impl App {
                     return Err("That object is worn: change its inventory item instead.".into());
                 }
                 let before = self.mcp.known.get(&object).map(|known| known.next_owner_mask);
-                (format!("Objeto: {}", self.mcp_object_name(object)), before, perm::UNRESTRICTED)
+                (
+                    aurora_i18n::tr!("mcp-line-object", name = self.mcp_object_name(object)),
+                    before,
+                    perm::UNRESTRICTED,
+                )
             }
             RightsOf::Content { object, item } => {
                 self.mcp_removable(object)?;
                 let known = self.mcp_content(object, item)?;
-                let name = format!("Item: {}, dentro de {}", known.name, self.mcp_object_name(object));
+                let name = aurora_i18n::tr!(
+                    "mcp-line-item-inside",
+                    name = known.name.clone(),
+                    object = self.mcp_object_name(object)
+                );
                 (name, Some(known.next_owner_mask), known.base_mask & known.owner_mask)
             }
             RightsOf::Item(item) => {
@@ -1351,7 +1432,11 @@ impl App {
                     return Err(format!("The permissions of {} cannot be changed.", known.name));
                 }
                 let held = known.base_mask & rules::held(inventory, known);
-                (format!("Item do inventário: {}", known.name), Some(known.next_owner_mask), held)
+                (
+                    aurora_i18n::tr!("mcp-line-item-inventory", name = known.name.clone()),
+                    Some(known.next_owner_mask),
+                    held,
+                )
             }
         };
         if wanted & !held != 0 {
@@ -1362,16 +1447,19 @@ impl App {
         }
         let mut lines = vec![
             name,
-            format!("Próximo dono, antes: {}", before.map_or_else(|| "não sei".into(), rights_text)),
-            format!("Próximo dono, depois: {}", rights_text(wanted)),
+            aurora_i18n::tr!(
+                "mcp-line-next-owner-before",
+                rights = before.map_or_else(|| aurora_i18n::tr!("mcp-rights-unknown").into(), rights_text)
+            ),
+            aurora_i18n::tr!("mcp-line-next-owner-after", rights = rights_text(wanted)),
         ];
         if wanted == perm::UNRESTRICTED {
-            lines.push("Atenção: quem receber fica com permissão total (full perm).".into());
+            lines.push(aurora_i18n::tr!("mcp-line-full-perm").into());
         }
         Ok(Next::Enter(Stage::Ask {
             id: Uuid::new_v4(),
             action: Action::Rights { of, next: wanted },
-            title: "Claude quer mudar uma permissão".into(),
+            title: aurora_i18n::tr!("mcp-ask-rights").into(),
             lines,
         }))
     }
@@ -1537,6 +1625,7 @@ impl App {
 
     pub(super) fn show_mcp(&mut self, ctx: &egui::Context, p: &Palette) {
         use egui::RichText;
+        self.mcp_window(ctx, p);
         let question = self.mcp.pending.iter().find_map(|pending| match &pending.stage {
             Stage::Ask { id, title, lines, .. } if !self.mcp.verdicts.contains_key(id) => Some((*id, title, lines)),
             _ => None,
@@ -1552,10 +1641,11 @@ impl App {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if crate::ui::widgets::flat_button(ui, p, "Permitir").clicked() {
+                if crate::ui::widgets::flat_button(ui, p, aurora_i18n::tr!("mcp-ask-allow")).clicked() {
                     answer = Some(true);
                 }
-                if crate::ui::widgets::default_button(crate::ui::widgets::flat_button(ui, p, "Recusar")).clicked() {
+                if crate::ui::widgets::default_button(crate::ui::widgets::flat_button(ui, p, aurora_i18n::tr!("mcp-ask-refuse"))).clicked()
+                {
                     answer = Some(false);
                 }
             });
@@ -1783,9 +1873,13 @@ impl App {
             self.build.request_contents(&self.world, index, true);
             self.flush_build();
         }
-        let action = if backup.is_some() { "salvou" } else { "criou" };
-        let outcome = if saved.compiled { "" } else { ", com erro de compilação" };
-        self.mcp_notice(format!("Claude {action} o script {name}{outcome}"));
+        let notice = match (backup.is_some(), saved.compiled) {
+            (true, true) => aurora_i18n::tr!("mcp-did-save-script", name = name.clone()),
+            (true, false) => aurora_i18n::tr!("mcp-did-save-script-broken", name = name.clone()),
+            (false, true) => aurora_i18n::tr!("mcp-did-create-script", name = name.clone()),
+            (false, false) => aurora_i18n::tr!("mcp-did-create-script-broken", name = name.clone()),
+        };
+        self.mcp_notice(notice);
         json!({
             "item_id": target.item,
             "object_id": (!target.object.is_nil()).then_some(target.object),
@@ -1837,6 +1931,16 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_server_only_starts_for_who_turned_it_on() {
+        assert!(!crate::settings::Settings::default().mcp.enabled);
+        assert_eq!(fixed_port(None, None, false), None, "the window decides");
+        assert_eq!(fixed_port(Some("0"), Some("17800"), false), Some(None));
+        assert_eq!(fixed_port(None, Some("17800"), true), Some(Some(17800)));
+        assert_eq!(fixed_port(None, None, true), Some(None), "a demo listens only when asked");
+        assert_eq!(fixed_port(None, Some("x"), false), None);
+    }
 
     #[test]
     fn a_backup_keeps_the_exact_source_and_stays_in_its_folder() {
