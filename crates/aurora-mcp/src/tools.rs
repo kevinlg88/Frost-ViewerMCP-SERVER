@@ -377,8 +377,9 @@ pub fn list() -> Vec<Value> {
             true,
             json!({
                 "object_id": id("The user's object to frame; its root frames all of it"),
-                "angle": { "type": "number", "minimum": -360, "maximum": 360, "description": "Where the camera stands around it, in degrees: 0 is +X (east), 90 is +Y (north). Default: the side it is on" },
+                "angle": { "type": "number", "minimum": -360, "maximum": 360, "description": "Where the camera stands around it, in degrees: 0 is +X (east), 90 is +Y (north). Default: the side it is on, or the avatar's front for something worn" },
                 "elevation": { "type": "number", "minimum": -89, "maximum": 89, "description": "Degrees above the object (default 20)" },
+                "distance": { "type": "number", "minimum": 0.2, "maximum": 100, "description": "Meters from the object's middle; chosen to frame it when left out" },
             }),
             &[],
         ),

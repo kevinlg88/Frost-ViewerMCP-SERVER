@@ -6,7 +6,7 @@ const OBJECT: i32 = 6;
 const REACH: f32 = 8.0;
 
 pub(super) enum Step {
-    Arrive { before: HashSet<Uuid>, at: Vec3 },
+    Arrive { before: HashSet<Uuid>, at: Vec3, alert: u64 },
     Worn { item: Uuid, on: bool },
 }
 
@@ -39,6 +39,10 @@ impl App {
             return Err("Another object is being created: wait for it.".into());
         }
         Ok(())
+    }
+
+    fn mcp_last_alert(&self) -> u64 {
+        self.world.recent_alerts.back().map_or(0, |(number, _)| *number)
     }
 
     fn mcp_rooted(&self) -> HashSet<Uuid> {
@@ -75,7 +79,7 @@ impl App {
             group: self.world.group_for_rez(self.settings.build.rez_under_land_group),
             source_folder: item.parent,
             item,
-            ray_start: at + Vec3::Z,
+            ray_start: at,
             ray_end: at,
             target: Uuid::nil(),
             selected: false,
@@ -83,9 +87,9 @@ impl App {
             from_task: Uuid::nil(),
             notecard: None,
         };
-        let before = self.mcp_rooted();
+        let (before, alert) = (self.mcp_rooted(), self.mcp_last_alert());
         self.send(NetCommand::Build(BuildCmd::RezInventory(Box::new(rez))));
-        Ok(Next::Enter(Stage::Place(Step::Arrive { before, at })))
+        Ok(Next::Enter(Stage::Place(Step::Arrive { before, at, alert })))
     }
 
     pub(super) fn mcp_duplicate(&mut self, arguments: &Value) -> Result<Next, String> {
@@ -99,7 +103,7 @@ impl App {
         let offset = prims::numbers::<3>(arguments, "offset", -64.0, 64.0)?.map_or(Vec3::new(0.5, 0.0, 0.0), Vec3::from_array);
         let at = o.position + offset;
         let (handle, local_id) = self.mcp_place(index)?;
-        let before = self.mcp_rooted();
+        let (before, alert) = (self.mcp_rooted(), self.mcp_last_alert());
         self.send(NetCommand::Build(BuildCmd::Duplicate {
             handle,
             local_ids: vec![local_id],
@@ -107,7 +111,7 @@ impl App {
             flags: 0,
             group_id: self.world.group_for_rez(self.settings.build.rez_under_land_group),
         }));
-        Ok(Next::Enter(Stage::Place(Step::Arrive { before, at })))
+        Ok(Next::Enter(Stage::Place(Step::Arrive { before, at, alert })))
     }
 
     fn mcp_point(&self, name: &str) -> Result<u8, String> {
@@ -169,9 +173,9 @@ impl App {
     }
 
     pub(super) fn mcp_place_step(&mut self, step: Step) -> Next {
-        let (before, at) = match step {
+        let (before, at, alert) = match step {
             Step::Worn { item, on } => return self.mcp_worn_now(item, on),
-            Step::Arrive { before, at } => (before, at),
+            Step::Arrive { before, at, alert } => (before, at, alert),
         };
         let near = |index: usize| {
             let o = self.world.objects.get(index).filter(|o| !o.is_attachment())?;
@@ -184,7 +188,14 @@ impl App {
             .filter_map(|(index, id)| near(index).map(|distance| (distance, index, id)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((_, index, object)) = new else {
-            return Next::Wait(Stage::Place(Step::Arrive { before, at }));
+            let refusal = self.world.recent_alerts.iter().find(|(number, text)| {
+                let text = text.to_lowercase();
+                *number > alert && (text.contains("rez") || text.contains("object"))
+            });
+            if let Some((_, text)) = refusal {
+                return Next::Done(Err(format!("Second Life refused: {text}")));
+            }
+            return Next::Wait(Stage::Place(Step::Arrive { before, at, alert }));
         };
         self.mcp_notice("Claude colocou um objeto no chão".into());
         let position = self.world.objects.get(index).map(|o| o.position.to_array());

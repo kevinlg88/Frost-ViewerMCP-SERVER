@@ -6,6 +6,7 @@ const LONG_SIDE: u32 = 1280;
 const QUALITY: u8 = 85;
 const SETTLE: Duration = Duration::from_secs(3);
 const ROOM: f32 = 1.2;
+const NEAREST_WORN: f32 = 1.2;
 
 type Pixels = (u32, u32, Vec<u8>);
 type Encoded = Result<(u32, u32, Vec<u8>), String>;
@@ -82,6 +83,7 @@ impl App {
         }
         let turn = prims::one_number(arguments, "angle", -360.0, 360.0)?;
         let rise = number(arguments, "elevation", 20.0, -89.0, 89.0)?.to_radians();
+        let asked = prims::one_number(arguments, "distance", 0.2, 100.0)?;
         let Some(object) = optional_id(arguments, "object_id")? else {
             return Ok(Next::Enter(Stage::Photo(Step::Settle {
                 at: Instant::now(),
@@ -89,10 +91,20 @@ impl App {
             })));
         };
         let (center, radius) = self.mcp_frame(object)?;
+        let worn = self
+            .world
+            .objects
+            .index_of_uuid(&object)
+            .map(|index| crate::build::root_of(&self.world, index))
+            .and_then(|root| self.world.objects.get(root))
+            .is_some_and(|root| root.is_attachment());
         let from = self.camera.position - center;
-        let turn = turn.map_or_else(|| from.y.atan2(from.x), f32::to_radians);
+        let usual = if worn { self.world.agent.yaw } else { from.y.atan2(from.x) };
+        let turn = turn.map_or(usual, f32::to_radians);
         let toward = Vec3::new(turn.cos() * rise.cos(), turn.sin() * rise.cos(), rise.sin());
-        let distance = (radius * ROOM / (self.camera.fov_y / 2.0).sin().max(0.1)).clamp(0.3, 200.0);
+        let nearest = if worn { NEAREST_WORN } else { 0.3 };
+        let framed = (radius * ROOM / (self.camera.fov_y / 2.0).sin().max(0.1)).clamp(nearest, 200.0);
+        let distance = asked.unwrap_or(framed);
         self.camera
             .look_from(center + toward * distance, center, &mut self.world.agent, &self.settings.camera);
         Ok(Next::Enter(Stage::Photo(Step::Settle {
