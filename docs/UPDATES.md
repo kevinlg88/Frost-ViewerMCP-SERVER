@@ -34,6 +34,29 @@ downloading" by default, to meet the request for an offer at launch;
 The Legacy Viewer chooses 0. The automatic mode prepares the files and waits for
 the user's agreement before quitting and restarting their session.
 
+## Frost Viewer
+
+This fork reads its own releases (`kevinlg88/Frost-ViewerMCP-SERVER`), names
+its packages `Frost-Viewer-vX.Y.Z-windows-x64.zip` and trusts its own key
+only. The releases are Windows only, and are built and signed on the
+maintainer's PC, not by the workflows below (the Release workflow stops in
+this repository):
+
+- `scripts/frost-key.ps1`, once: makes the private key in
+  `%USERPROFILE%\.frost-viewer\release`, outside the repository, and writes its
+  public half into `RELEASE_KEYS`. Losing the private key means that no
+  installed viewer can update by itself any more: keep a copy off the PC;
+- `scripts/frost-release.ps1 -Version X.Y.Z`: tags the commit locally, builds,
+  packages and signs into `target/frost-release`, and publishes nothing;
+- the same with `-Publish`: pushes the tag and publishes these files.
+  `-Minimum X.Y.Z` makes the update required below that version and `-Notes`
+  takes a Markdown file.
+
+The tags of Aurora Viewer are not fetched here
+(`git config remote.upstream.tagOpt --no-tags`): both viewers number their
+versions, and a tag has only one meaning. What follows describes Aurora's own
+releases; the checks made by the viewer are the same.
+
 ## Beta channel
 
 Preferences › Language and updates › Versions chooses **Stable** (the

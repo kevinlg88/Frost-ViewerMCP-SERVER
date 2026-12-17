@@ -3,7 +3,7 @@
 //! the same Discord and website links: change them there too.
 
 /// Source code repository (GitHub page).
-pub const GITHUB: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer";
+pub const GITHUB: &str = "https://github.com/kevinlg88/Frost-ViewerMCP-SERVER";
 /// Issue template chooser, opened in the browser by "Report a bug" (login
 /// screen, top bar, Help menu) and by the crash window.
 pub const NEW_ISSUE: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer/issues/new/choose";

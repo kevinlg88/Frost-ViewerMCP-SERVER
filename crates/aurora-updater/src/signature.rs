@@ -31,8 +31,8 @@ pub type Key = [u8; 32];
 /// (docs/UPDATES.md, "Changing the key").
 pub const RELEASE_KEYS: &[&str] = &[
     // release-keys-begin
-    // UPDATE_SIGNING_KEY_NEXT, 2026-11-23
-    "4eaa4034d0643e00a0d9daeddfb6f1b6f683a509a03c526c3673e71ee5c0034d",
+    // Frost Viewer, 2026-12-17
+    "1f9923375a37a3a87961bc2df1d0c6fbe04405fd306ae69f1c033dc740aeebd3",
     // release-keys-end
 ];
 
@@ -98,7 +98,7 @@ mod tests {
     fn only_a_listed_key_over_the_whole_file_verifies() {
         let (signer, key) = pair(1);
         let (other, other_key) = pair(2);
-        let file = b"0123  Aurora-Viewer-v0.9.0-windows-x64.zip\n";
+        let file = b"0123  Frost-Viewer-v0.9.0-windows-x64.zip\n";
         let signature = signer.sign(file);
         assert!(verify(&[key], file, signature.as_ref()).is_ok());
         // any of the listed keys: the old and the new one while it changes
@@ -106,7 +106,7 @@ mod tests {
         // another key, no key, another file, a changed byte
         assert!(verify(&[other_key], file, signature.as_ref()).is_err());
         assert!(verify(&[], file, signature.as_ref()).is_err());
-        assert!(verify(&[key], b"0123  Aurora-Viewer-v0.9.1-windows-x64.zip\n", signature.as_ref()).is_err());
+        assert!(verify(&[key], b"0123  Frost-Viewer-v0.9.1-windows-x64.zip\n", signature.as_ref()).is_err());
         let mut changed = signature.as_ref().to_vec();
         changed[10] ^= 1;
         assert!(verify(&[key], file, &changed).is_err());

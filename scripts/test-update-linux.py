@@ -200,7 +200,7 @@ def main():
     feed = root / "feed"
     feed.mkdir(parents=True)
     install = root / "install"
-    folder = f"Aurora-Viewer-v{next_version}-linux-x64"
+    folder = f"Frost-Viewer-v{next_version}-linux-x64"
 
     previous = os.environ.pop("AURORA_UPDATE_TEST_VERSION", None)
     try:

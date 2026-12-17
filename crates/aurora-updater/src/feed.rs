@@ -9,8 +9,8 @@ use semver::Version;
 use serde::Deserialize;
 use std::time::Duration;
 
-pub const RELEASES: &str = "https://api.github.com/repos/Aurora-Viewer/Aurora-Viewer/releases?per_page=100";
-pub const RELEASE_PAGE: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer/releases";
+pub const RELEASES: &str = "https://api.github.com/repos/kevinlg88/Frost-ViewerMCP-SERVER/releases?per_page=100";
+pub const RELEASE_PAGE: &str = "https://github.com/kevinlg88/Frost-ViewerMCP-SERVER/releases";
 const DOWNLOADS: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer/releases/download";
 pub const POLICY: &str = "aurora-update-policy.json";
 pub const MAX_ARCHIVE: u64 = 2 * 1024 * 1024 * 1024;
@@ -394,7 +394,7 @@ pub fn version(value: &str) -> Option<Version> {
 /// viewer still points only to a genuine release).
 fn signed_name(tag: &str) -> Option<String> {
     if cfg!(target_os = "macos") {
-        Some(format!("Aurora-Viewer-{tag}-macos-arm64.dmg"))
+        Some(format!("Frost-Viewer-{tag}-macos-arm64.dmg"))
     } else {
         package_name(tag)
     }
@@ -405,9 +405,9 @@ fn signed_name(tag: &str) -> Option<String> {
 /// hand, so a release offers it no package to install.
 fn package_name(tag: &str) -> Option<String> {
     if cfg!(windows) {
-        Some(format!("Aurora-Viewer-{tag}-windows-x64.zip"))
+        Some(format!("Frost-Viewer-{tag}-windows-x64.zip"))
     } else if cfg!(target_os = "linux") {
-        Some(format!("Aurora-Viewer-{tag}-linux-x64.tar.gz"))
+        Some(format!("Frost-Viewer-{tag}-linux-x64.tar.gz"))
     } else {
         None
     }
@@ -524,9 +524,9 @@ mod tests {
     fn the_package_of_this_system_is_the_one_the_release_publishes() {
         let name = package_name("v0.9.0");
         if cfg!(windows) {
-            assert_eq!(name.as_deref(), Some("Aurora-Viewer-v0.9.0-windows-x64.zip"));
+            assert_eq!(name.as_deref(), Some("Frost-Viewer-v0.9.0-windows-x64.zip"));
         } else if cfg!(target_os = "linux") {
-            assert_eq!(name.as_deref(), Some("Aurora-Viewer-v0.9.0-linux-x64.tar.gz"));
+            assert_eq!(name.as_deref(), Some("Frost-Viewer-v0.9.0-linux-x64.tar.gz"));
         } else {
             // macOS: installed by hand, no package to install
             assert_eq!(name, None);

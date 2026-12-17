@@ -154,11 +154,11 @@ fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
 }
 fn valid_zip() -> Vec<u8> {
     zip(&[
-        ("Aurora-Viewer-v0.3.0-windows-x64/aurora-viewer.exe", b"new viewer"),
-        ("Aurora-Viewer-v0.3.0-windows-x64/assets/character/avatar.llm", b"avatar"),
-        ("Aurora-Viewer-v0.3.0-windows-x64/LICENSE", b"license"),
+        ("Frost-Viewer-v0.3.0-windows-x64/aurora-viewer.exe", b"new viewer"),
+        ("Frost-Viewer-v0.3.0-windows-x64/assets/character/avatar.llm", b"avatar"),
+        ("Frost-Viewer-v0.3.0-windows-x64/LICENSE", b"license"),
         (
-            "Aurora-Viewer-v0.3.0-windows-x64/aurora-install.json",
+            "Frost-Viewer-v0.3.0-windows-x64/aurora-install.json",
             br#"{"schema":1,"version":"0.3.0"}"#,
         ),
     ])
@@ -237,13 +237,13 @@ fn tar_gz(members: &[Member]) -> Vec<u8> {
 
 fn valid_tar_gz() -> Vec<u8> {
     tar_gz(&[
-        Member::dir("Aurora-Viewer-v0.3.0-linux-x64/"),
-        Member::file("Aurora-Viewer-v0.3.0-linux-x64/aurora-viewer", b"new viewer", 0o755),
-        Member::dir("Aurora-Viewer-v0.3.0-linux-x64/assets/"),
-        Member::file("Aurora-Viewer-v0.3.0-linux-x64/assets/character/avatar.llm", b"avatar", 0o644),
-        Member::file("Aurora-Viewer-v0.3.0-linux-x64/LICENSE", b"license", 0o644),
+        Member::dir("Frost-Viewer-v0.3.0-linux-x64/"),
+        Member::file("Frost-Viewer-v0.3.0-linux-x64/aurora-viewer", b"new viewer", 0o755),
+        Member::dir("Frost-Viewer-v0.3.0-linux-x64/assets/"),
+        Member::file("Frost-Viewer-v0.3.0-linux-x64/assets/character/avatar.llm", b"avatar", 0o644),
+        Member::file("Frost-Viewer-v0.3.0-linux-x64/LICENSE", b"license", 0o644),
         Member::file(
-            "Aurora-Viewer-v0.3.0-linux-x64/aurora-install.json",
+            "Frost-Viewer-v0.3.0-linux-x64/aurora-install.json",
             br#"{"schema":1,"version":"0.3.0"}"#,
             0o644,
         ),
@@ -298,7 +298,7 @@ fn verifies_and_extracts_real_download() {
 #[test]
 fn verifies_and_extracts_a_linux_tarball() {
     let bytes = valid_tar_gz();
-    let name = "Aurora-Viewer-v0.3.0-linux-x64.tar.gz";
+    let name = "Frost-Viewer-v0.3.0-linux-x64.tar.gz";
     let server = Server::new(HashMap::from([("/package.tar.gz".into(), bytes.clone())]));
     let temp = Temp::new();
     let root = run(package::download(
@@ -356,8 +356,8 @@ fn invalid_zip_paths_and_case_aliases_do_not_escape_staging() {
     for entries in [
         vec![("../escape.txt", b"bad".as_slice())],
         vec![
-            ("Aurora-Viewer-v0.3.0-windows-x64/FILE", b"a".as_slice()),
-            ("Aurora-Viewer-v0.3.0-windows-x64/file", b"b".as_slice()),
+            ("Frost-Viewer-v0.3.0-windows-x64/FILE", b"a".as_slice()),
+            ("Frost-Viewer-v0.3.0-windows-x64/file", b"b".as_slice()),
         ],
     ] {
         let temp = Temp::new();
@@ -371,7 +371,7 @@ fn invalid_zip_paths_and_case_aliases_do_not_escape_staging() {
 
 #[test]
 fn tarballs_with_links_traversal_or_case_aliases_never_escape_staging() {
-    let root = "Aurora-Viewer-v0.3.0-linux-x64";
+    let root = "Frost-Viewer-v0.3.0-linux-x64";
     for members in [
         // a valid entry first: nothing is extracted before the last is known
         vec![
@@ -837,11 +837,11 @@ fn key(signer: &Ed25519KeyPair) -> signature::Key {
 /// (`feed::signed_name`).
 fn vouching(tag: &str) -> String {
     if cfg!(windows) {
-        format!("Aurora-Viewer-{tag}-windows-x64.zip")
+        format!("Frost-Viewer-{tag}-windows-x64.zip")
     } else if cfg!(target_os = "macos") {
-        format!("Aurora-Viewer-{tag}-macos-arm64.dmg")
+        format!("Frost-Viewer-{tag}-macos-arm64.dmg")
     } else {
-        format!("Aurora-Viewer-{tag}-linux-x64.tar.gz")
+        format!("Frost-Viewer-{tag}-linux-x64.tar.gz")
     }
 }
 

@@ -53,8 +53,8 @@ impl Format {
     /// The folder the package's entries sit under.
     fn root(self, tag: &str) -> String {
         match self {
-            Self::Zip => format!("Aurora-Viewer-{tag}-windows-x64"),
-            Self::TarGz => format!("Aurora-Viewer-{tag}-linux-x64"),
+            Self::Zip => format!("Frost-Viewer-{tag}-windows-x64"),
+            Self::TarGz => format!("Frost-Viewer-{tag}-linux-x64"),
         }
     }
     /// The viewer's executable inside the package, which is not this
@@ -395,12 +395,12 @@ mod tests {
     }
     #[test]
     fn an_archive_format_is_told_by_its_name() {
-        assert_eq!(Format::of("Aurora-Viewer-v0.9.0-windows-x64.zip"), Some(Format::Zip));
-        assert_eq!(Format::of("Aurora-Viewer-v0.9.0-linux-x64.tar.gz"), Some(Format::TarGz));
+        assert_eq!(Format::of("Frost-Viewer-v0.9.0-windows-x64.zip"), Some(Format::Zip));
+        assert_eq!(Format::of("Frost-Viewer-v0.9.0-linux-x64.tar.gz"), Some(Format::TarGz));
         assert_eq!(Format::of("PACKAGE.TAR.GZ"), Some(Format::TarGz));
         for name in [
             "aurora-update-policy.json",
-            "Aurora-Viewer-v0.9.0-macos-universal.dmg",
+            "Frost-Viewer-v0.9.0-macos-universal.dmg",
             "package.tar.xz",
             "package",
         ] {
@@ -410,8 +410,8 @@ mod tests {
 
     #[test]
     fn each_format_names_its_own_package_layout() {
-        assert_eq!(Format::Zip.root("v1.2.3"), "Aurora-Viewer-v1.2.3-windows-x64");
-        assert_eq!(Format::TarGz.root("v1.2.3"), "Aurora-Viewer-v1.2.3-linux-x64");
+        assert_eq!(Format::Zip.root("v1.2.3"), "Frost-Viewer-v1.2.3-windows-x64");
+        assert_eq!(Format::TarGz.root("v1.2.3"), "Frost-Viewer-v1.2.3-linux-x64");
         assert_eq!(Format::Zip.exe(), "aurora-viewer.exe");
         assert_eq!(Format::TarGz.exe(), "aurora-viewer");
         assert_eq!(Format::Zip.file(), "download.zip");

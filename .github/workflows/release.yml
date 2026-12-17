@@ -54,7 +54,7 @@ jobs:
   # ruleset already refuses the others). A re-run of the failed jobs alone
   # keeps this job's result: it only publishes what the run already built.
   authorize:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.repository == 'Aurora-Viewer/Aurora-Viewer'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
