@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 mod market;
+mod notes;
 mod objects;
 mod photo;
+mod place;
 mod prims;
 mod talk;
 mod trash;
@@ -41,6 +43,7 @@ enum Answer {
     Saved(Result<ScriptSaved, String>),
     Experience(Result<Uuid, String>),
     Created(Box<Result<InvItem, String>>),
+    Noted(Result<(), String>),
     Edited(Box<Result<aurora_net::inventory::operations::Reply, String>>),
 }
 
@@ -108,6 +111,8 @@ enum Stage {
     },
     Talk(talk::Step),
     Photo(photo::Step),
+    Place(place::Step),
+    Note(notes::Step),
     Package(market::Package),
     Trash {
         bin: trash::Bin,
@@ -210,6 +215,8 @@ impl Stage {
     fn limit(&self) -> Duration {
         match self {
             Stage::Names { .. } => NAMES_DEADLINE,
+            Stage::Note(step) => step.limit(),
+            Stage::Place(step) => step.limit(),
             Stage::Photo(step) => step.limit(),
             Stage::Talk(step) => step.limit(),
             Stage::Contents { .. } => CONTENTS_DEADLINE,
@@ -250,6 +257,8 @@ impl Stage {
             Stage::Trash { .. } => "Not everything was confirmed in the Trash in time. Check what is left before retrying.",
             Stage::Talk(_) => "The region did not confirm whether the script runs. List the contents before retrying.",
             Stage::Photo(_) => "The photo was not ready in time.",
+            Stage::Place(step) => step.late(),
+            Stage::Note(step) => step.late(),
             Stage::Package(_) => "The folder was not confirmed in time. Look with marketplace_listings before retrying.",
             Stage::Taken { .. } => "The copy did not show up in the inventory in time. Search for it before retrying.",
             Stage::Paint { .. } => "The region did not confirm the new look. Check it with object_get before retrying.",
@@ -300,6 +309,8 @@ pub(super) struct Mcp {
     slm_asked: Option<aurora_net::slm::SlmRequest>,
     slm_reply: Option<aurora_net::slm::SlmReply>,
     shutter: photo::Shutter,
+    cards: HashMap<notes::Card, Result<Vec<u8>, String>>,
+    cards_wanted: HashSet<notes::Card>,
 }
 
 impl Mcp {
@@ -469,7 +480,7 @@ fn check_source(source: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn write_backup(folder: &Path, name: &str, target: ScriptTarget, source: &str) -> std::io::Result<String> {
+fn write_backup(folder: &Path, name: &str, item: Uuid, kind: &str, source: &str) -> std::io::Result<String> {
     let safe: String = name
         .chars()
         .map(|c| {
@@ -484,8 +495,8 @@ fn write_backup(folder: &Path, name: &str, target: ScriptTarget, source: &str) -
     let folder = folder.join("backups");
     std::fs::create_dir_all(&folder)?;
     let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S%.3f");
-    let item = target.item.simple().to_string();
-    let path = folder.join(format!("{} {} {stamp}.lsl", safe.trim(), &item[..8]));
+    let item = item.simple().to_string();
+    let path = folder.join(format!("{} {} {stamp}.{kind}", safe.trim(), &item[..8]));
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
     std::io::Write::write_all(&mut file, source.as_bytes())?;
     file.sync_all()?;
@@ -517,7 +528,11 @@ impl App {
         if let NetEvent::Slm { request, reply } = ev {
             return self.mcp_slm_event(request, reply);
         }
+        self.mcp_note_event(ev);
         let (request, answer) = match ev {
+            NetEvent::TaskNotecardSaved { request, result, .. } if self.mcp.issued.contains(request) => {
+                (*request, Answer::Noted(result.clone().map(|_| ())))
+            }
             NetEvent::ScriptLoaded { request, result, .. } if self.mcp.issued.contains(request) => {
                 (*request, Answer::Loaded(result.clone()))
             }
@@ -670,6 +685,13 @@ impl App {
             tools::SCRIPT_MENU_ANSWER => self.mcp_answer_menu(arguments).map(|v| Next::Done(Ok(v))),
             tools::SCRIPT_CONTROL => self.mcp_script_control(arguments),
             tools::SCENE_PHOTO => self.mcp_photo(arguments),
+            tools::OBJECT_REZ => self.mcp_rez_item(arguments),
+            tools::OBJECT_DUPLICATE => self.mcp_duplicate(arguments),
+            tools::AVATAR_WEAR => self.mcp_wear(arguments, true),
+            tools::AVATAR_TAKE_OFF => self.mcp_wear(arguments, false),
+            tools::NOTECARD_READ => self.mcp_read_card(arguments),
+            tools::NOTECARD_SAVE => self.mcp_save_card(arguments),
+            tools::NOTECARD_CREATE => self.mcp_create_card(arguments),
             tools::RENAME => self.mcp_rename(arguments),
             tools::SET_NEXT_OWNER => self.mcp_ask_rights(arguments),
             tools::SCRIPT_READ => self.mcp_read(arguments),
@@ -740,6 +762,8 @@ impl App {
             Stage::Trash { bin, request } => self.mcp_trashed(bin, request),
             Stage::Talk(step) => self.mcp_talk(step),
             Stage::Photo(step) => self.mcp_photo_step(step),
+            Stage::Place(step) => self.mcp_place_step(step),
+            Stage::Note(step) => self.mcp_note_step(step),
             Stage::Package(package) => self.mcp_packaged(package),
             Stage::Taken { before, folder } => self.mcp_taken(before, folder),
             Stage::Link { root, order } => self.mcp_linked(root, order),
@@ -1634,7 +1658,7 @@ impl App {
         let info = self.script_info(target).ok_or("The script is gone. Nothing was saved.")?;
         self.mcp_not_in_use(target, &info.name)?;
         let folder = data_folder().ok_or("No folder for the backup. Nothing was saved.")?;
-        let backup = write_backup(&folder, &info.name, target, current)
+        let backup = write_backup(&folder, &info.name, target.item, "lsl", current)
             .map_err(|error| format!("The backup could not be written, so nothing was saved: {error}"))?;
         if target.object.is_nil() {
             return self.mcp_upload(target, source, Some(backup), false, None, Uuid::nil());
@@ -1729,6 +1753,18 @@ impl App {
         })
     }
 
+    fn mcp_new_item_folder(&self, arguments: &Value, usual: i32) -> Result<Uuid, String> {
+        let inventory = &self.world.inventory;
+        let parent = optional_id(arguments, "folder_id")?
+            .or_else(|| inventory.system_folder(usual))
+            .ok_or("The usual folder was not found: give folder_id.")?;
+        let folder = inventory.folders.get(&parent).ok_or("There is no such folder.")?;
+        if folder.library || inventory.in_folder_type(parent, TRASH_FOLDER) {
+            return Err("Nothing can be created in the Library or in the Trash.".into());
+        }
+        Ok(parent)
+    }
+
     fn mcp_create(&mut self, arguments: &Value) -> Result<Next, String> {
         self.mcp_inventory_allowed()?;
         let name = text(arguments, "name")?.trim().to_owned();
@@ -1740,14 +1776,7 @@ impl App {
         check_label(&name, "name", 63)?;
         check_label(&description, "description", 127)?;
         check_source(&source)?;
-        let inventory = &self.world.inventory;
-        let parent = optional_id(arguments, "folder_id")?
-            .or_else(|| inventory.system_folder(SCRIPTS_FOLDER))
-            .ok_or("The Scripts folder was not found: give folder_id.")?;
-        let folder = inventory.folders.get(&parent).ok_or("There is no such folder.")?;
-        if folder.library || inventory.in_folder_type(parent, TRASH_FOLDER) {
-            return Err("A script cannot be created in the Library or in the Trash.".into());
-        }
+        let parent = self.mcp_new_item_folder(arguments, SCRIPTS_FOLDER)?;
         let request = self.mcp.issue();
         self.send(NetCommand::CreateScriptItem {
             request,
@@ -1767,12 +1796,8 @@ mod tests {
     #[test]
     fn a_backup_keeps_the_exact_source_and_stays_in_its_folder() {
         let folder = std::env::temp_dir().join(format!("frost-mcp-{}", Uuid::new_v4()));
-        let target = ScriptTarget {
-            object: Uuid::nil(),
-            item: Uuid::from_u128(7),
-        };
         let source = "default { state_entry() { llSay(0, \"olá\"); } }\r\n";
-        let path = write_backup(&folder, "../FROST: Holo?", target, source).expect("backup");
+        let path = write_backup(&folder, "../FROST: Holo?", Uuid::from_u128(7), "lsl", source).expect("backup");
         let path = Path::new(&path);
         assert_eq!(path.parent(), Some(folder.join("backups").as_path()));
         assert_eq!(std::fs::read_to_string(path).expect("read"), source);

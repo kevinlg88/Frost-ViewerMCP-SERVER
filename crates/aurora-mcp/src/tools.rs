@@ -26,6 +26,13 @@ pub const OBJECT_TOUCH: &str = "object_touch";
 pub const SCRIPT_MENU_ANSWER: &str = "script_menu_answer";
 pub const SCRIPT_CONTROL: &str = "script_control";
 pub const SCENE_PHOTO: &str = "scene_photo";
+pub const OBJECT_REZ: &str = "object_rez";
+pub const OBJECT_DUPLICATE: &str = "object_duplicate";
+pub const AVATAR_WEAR: &str = "avatar_wear";
+pub const AVATAR_TAKE_OFF: &str = "avatar_take_off";
+pub const NOTECARD_READ: &str = "notecard_read";
+pub const NOTECARD_SAVE: &str = "notecard_save";
+pub const NOTECARD_CREATE: &str = "notecard_create";
 pub const RENAME: &str = "rename";
 pub const SET_NEXT_OWNER: &str = "set_next_owner";
 pub const SCRIPT_READ: &str = "script_read";
@@ -59,6 +66,13 @@ const ALL: &[&str] = &[
     SCRIPT_MENU_ANSWER,
     SCRIPT_CONTROL,
     SCENE_PHOTO,
+    OBJECT_REZ,
+    OBJECT_DUPLICATE,
+    AVATAR_WEAR,
+    AVATAR_TAKE_OFF,
+    NOTECARD_READ,
+    NOTECARD_SAVE,
+    NOTECARD_CREATE,
     RENAME,
     SET_NEXT_OWNER,
     SCRIPT_READ,
@@ -361,6 +375,74 @@ pub fn list() -> Vec<Value> {
             &[],
         ),
         tool(
+            OBJECT_REZ,
+            "Rez a copy of an object item from the inventory in world. The item stays in the inventory. Refused for no-copy items.",
+            false,
+            json!({
+                "item_id": id("The object item"),
+                "position": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 4096 }, "minItems": 3, "maxItems": 3, "description": "x, y, z in the region; in front of the avatar when left out" },
+            }),
+            &["item_id"],
+        ),
+        tool(
+            OBJECT_DUPLICATE,
+            "Make a copy of a rezzed object next to it.",
+            false,
+            json!({
+                "object_id": id("The object's root prim"),
+                "offset": { "type": "array", "items": { "type": "number", "minimum": -64, "maximum": 64 }, "minItems": 3, "maxItems": 3, "description": "x, y, z in meters from the original (default 0.5, 0, 0)" },
+            }),
+            &["object_id"],
+        ),
+        tool(
+            AVATAR_WEAR,
+            "Attach an object item to the user's avatar, keeping everything already worn. Returns the worn object's id, to touch, edit or photograph it.",
+            false,
+            json!({
+                "item_id": id("The object item"),
+                "point": text("Attachment point by its name, such as Right Hand or HUD Center; where it was last worn when left out"),
+            }),
+            &["item_id"],
+        ),
+        tool(
+            AVATAR_TAKE_OFF,
+            "Detach a worn object item from the user's avatar. It stays in the inventory.",
+            false,
+            json!({ "item_id": id("The worn object item, as object_list gives it in worn_item_id") }),
+            &["item_id"],
+        ),
+        tool(
+            NOTECARD_READ,
+            "Read a notecard's text, from the inventory or from inside a prim. Returns its md5, needed to save it.",
+            true,
+            json!({ "item_id": id("The notecard"), "object_id": id("Prim that holds it; leave out for the inventory") }),
+            &["item_id"],
+        ),
+        tool(
+            NOTECARD_SAVE,
+            "Replace a notecard's text. Refused when it changed since expected_md5. The previous text is backed up to a local file first. \
+             Items attached to the notecard stay while their marker character is kept in the text.",
+            false,
+            json!({
+                "item_id": id("The notecard"),
+                "object_id": id("Prim that holds it; leave out for the inventory"),
+                "text": text("The whole new text"),
+                "expected_md5": text("The md5 that notecard_read returned"),
+            }),
+            &["item_id", "text", "expected_md5"],
+        ),
+        tool(
+            NOTECARD_CREATE,
+            "Create a new notecard in an inventory folder.",
+            false,
+            json!({
+                "name": text("Name, 63 characters at most"),
+                "text": text("The whole text"),
+                "folder_id": id("Folder to create it in; the Notecards folder when left out"),
+            }),
+            &["name", "text"],
+        ),
+        tool(
             RENAME,
             "Change the name, the description or both of an inventory item (item_id), an item inside a prim (item_id and object_id) \
              or a rezzed prim itself (object_id, a root or a child). What is left out stays as it is.",
@@ -436,6 +518,6 @@ fn tool(name: &str, description: &str, read_only: bool, properties: Value, requi
             "required": required,
             "additionalProperties": false,
         },
-        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | TRASH | OBJECT_REMOVE_ITEM | OBJECT_UNLINK | OBJECT_SET_SALE | MARKETPLACE_UPDATE | SET_NEXT_OWNER), "openWorldHint": false },
+        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | NOTECARD_SAVE | TRASH | OBJECT_REMOVE_ITEM | OBJECT_UNLINK | OBJECT_SET_SALE | MARKETPLACE_UPDATE | SET_NEXT_OWNER), "openWorldHint": false },
     })
 }
