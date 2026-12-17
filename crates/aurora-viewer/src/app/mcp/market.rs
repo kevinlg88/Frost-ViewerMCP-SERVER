@@ -32,6 +32,7 @@ pub(super) enum After {
         listed: Option<bool>,
     },
     Confirm(Want),
+    Trash(super::trash::Bin),
 }
 
 pub(super) struct Package {
@@ -76,7 +77,7 @@ fn switch(arguments: &Value, name: &str) -> Result<Option<bool>, String> {
 }
 
 impl App {
-    fn mcp_worn(&self) -> HashSet<Uuid> {
+    pub(super) fn mcp_worn(&self) -> HashSet<Uuid> {
         crate::ui::appearance::items::worn_labels(&self.world).into_keys().collect()
     }
 
@@ -111,7 +112,7 @@ impl App {
         Stage::Listings { after }
     }
 
-    fn mcp_market(&mut self, after: After) -> Result<Next, String> {
+    pub(super) fn mcp_market(&mut self, after: After) -> Result<Next, String> {
         self.mcp_listings_root()?;
         let busy = |p: &Pending| {
             matches!(
@@ -163,6 +164,7 @@ impl App {
             After::Show => self.mcp_show_listings(&listings, arguments).map(|v| Next::Done(Ok(v))),
             After::Create { folder } => self.mcp_ask_create(folder, &listings),
             After::Update { folder, version, listed } => self.mcp_plan_update(folder, version, listed, &listings),
+            After::Trash(bin) => self.mcp_ask_trash(bin, &listings),
             After::Confirm(want) => self.mcp_market_done(&want, &listings),
         };
         next.unwrap_or_else(|reason| Next::Done(Err(reason)))

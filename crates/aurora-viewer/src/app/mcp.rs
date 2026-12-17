@@ -13,6 +13,7 @@ use uuid::Uuid;
 mod market;
 mod objects;
 mod prims;
+mod trash;
 use objects::{Known, Label, Offer, sale};
 
 const SCRIPTS_FOLDER: i32 = 10;
@@ -68,6 +69,7 @@ enum Action {
         object: Uuid,
         offer: Offer,
     },
+    Trash(trash::Bin),
     Market {
         request: aurora_net::slm::SlmRequest,
         want: market::Want,
@@ -103,6 +105,10 @@ enum Stage {
         want: market::Want,
     },
     Package(market::Package),
+    Trash {
+        bin: trash::Bin,
+        request: Uuid,
+    },
     Taken {
         before: HashSet<Uuid>,
         folder: Uuid,
@@ -209,6 +215,7 @@ impl Stage {
             | Stage::Market { .. }
             | Stage::ReadBack { .. }
             | Stage::Package(_)
+            | Stage::Trash { .. }
             | Stage::Taken { .. }
             | Stage::Edit { .. }
             | Stage::Paint { .. }
@@ -234,6 +241,7 @@ impl Stage {
             Stage::Market { .. } | Stage::ReadBack { .. } => {
                 "The Marketplace did not confirm the change in time. Use marketplace_listings before retrying."
             }
+            Stage::Trash { .. } => "Not everything was confirmed in the Trash in time. Check what is left before retrying.",
             Stage::Package(_) => "The folder was not confirmed in time. Look with marketplace_listings before retrying.",
             Stage::Taken { .. } => "The copy did not show up in the inventory in time. Search for it before retrying.",
             Stage::Paint { .. } => "The region did not confirm the new look. Check it with object_get before retrying.",
@@ -647,6 +655,7 @@ impl App {
             tools::OBJECT_LINK => self.mcp_link(arguments),
             tools::OBJECT_UNLINK => self.mcp_ask_unlink(arguments),
             tools::OBJECT_SET_SALE => self.mcp_sale(arguments),
+            tools::TRASH => self.mcp_trash(arguments),
             tools::RENAME => self.mcp_rename(arguments),
             tools::SET_NEXT_OWNER => self.mcp_ask_rights(arguments),
             tools::SCRIPT_READ => self.mcp_read(arguments),
@@ -713,6 +722,7 @@ impl App {
             Stage::Listings { after } => self.mcp_listings(after, arguments),
             Stage::Market { want } => self.mcp_market_written(want),
             Stage::ReadBack { at, want } => self.mcp_market_read_back(at, want),
+            Stage::Trash { bin, request } => self.mcp_trashed(bin, request),
             Stage::Package(package) => self.mcp_packaged(package),
             Stage::Taken { before, folder } => self.mcp_taken(before, folder),
             Stage::Link { root, order } => self.mcp_linked(root, order),
@@ -1300,6 +1310,7 @@ impl App {
             Action::Link { root, others } => self.mcp_do_link(root, others),
             Action::Unlink { object } => self.mcp_do_unlink(object),
             Action::Sale { object, offer } => self.mcp_do_sale(object, offer),
+            Action::Trash(bin) => self.mcp_do_trash(bin),
             Action::Market { request, want } => Ok(self.mcp_do_market(request, want)),
         }
     }

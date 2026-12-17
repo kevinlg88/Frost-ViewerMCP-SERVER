@@ -20,6 +20,7 @@ pub const MARKETPLACE_UPDATE: &str = "marketplace_update";
 pub const OBJECT_LINK: &str = "object_link";
 pub const OBJECT_UNLINK: &str = "object_unlink";
 pub const OBJECT_SET_SALE: &str = "object_set_sale";
+pub const TRASH: &str = "trash";
 pub const RENAME: &str = "rename";
 pub const SET_NEXT_OWNER: &str = "set_next_owner";
 pub const SCRIPT_READ: &str = "script_read";
@@ -47,6 +48,7 @@ const ALL: &[&str] = &[
     OBJECT_LINK,
     OBJECT_UNLINK,
     OBJECT_SET_SALE,
+    TRASH,
     RENAME,
     SET_NEXT_OWNER,
     SCRIPT_READ,
@@ -282,6 +284,18 @@ pub fn list() -> Vec<Value> {
             &["object_id", "sell"],
         ),
         tool(
+            TRASH,
+            "Move inventory items and folders, and the user's rezzed objects, to the inventory's Trash, where they can be recovered. \
+             The user must accept it in a window of the viewer. Never empties the Trash. \
+             Refused for worn items, system folders and folders that still have a Marketplace listing.",
+            false,
+            json!({
+                "item_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "minItems": 1, "maxItems": 20, "description": "Inventory items or folders" },
+                "object_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "minItems": 1, "maxItems": 20, "description": "Rezzed objects, by their root prims" },
+            }),
+            &[],
+        ),
+        tool(
             RENAME,
             "Change the name, the description or both of an inventory item (item_id), an item inside a prim (item_id and object_id) \
              or a rezzed prim itself (object_id, a root or a child). What is left out stays as it is.",
@@ -357,6 +371,6 @@ fn tool(name: &str, description: &str, read_only: bool, properties: Value, requi
             "required": required,
             "additionalProperties": false,
         },
-        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | OBJECT_REMOVE_ITEM | OBJECT_UNLINK | OBJECT_SET_SALE | MARKETPLACE_UPDATE | SET_NEXT_OWNER), "openWorldHint": false },
+        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | TRASH | OBJECT_REMOVE_ITEM | OBJECT_UNLINK | OBJECT_SET_SALE | MARKETPLACE_UPDATE | SET_NEXT_OWNER), "openWorldHint": false },
     })
 }

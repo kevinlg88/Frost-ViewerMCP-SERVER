@@ -142,12 +142,12 @@ impl App {
         Ok(index)
     }
 
-    fn mcp_place(&self, index: usize) -> Result<(u64, u32), String> {
+    pub(super) fn mcp_place(&self, index: usize) -> Result<(u64, u32), String> {
         let o = self.world.objects.get(index).ok_or("The object is gone.")?;
         Ok((o.key.region, o.key.local_id))
     }
 
-    fn mcp_rezzed_root(&self, object: Uuid) -> Result<usize, String> {
+    pub(super) fn mcp_rezzed_root(&self, object: Uuid) -> Result<usize, String> {
         let index = self.mcp_editable(object)?;
         if crate::build::root_of(&self.world, index) != index {
             return Err(format!("{object} is a child prim: give the root of its object."));
