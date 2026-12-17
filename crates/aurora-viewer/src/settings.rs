@@ -2923,7 +2923,7 @@ impl Default for Settings {
             custom_language_file: String::new(),
             browser_home_page: crate::ui::web_browser::DEFAULT_HOME.into(),
             browser_behavior: BrowserBehavior::default(),
-            show_bug_report: true,
+            show_bug_report: false,
             show_stand_fly_panel: true,
             show_huds: true,
             sun_beacon: false,
