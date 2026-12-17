@@ -7,6 +7,7 @@ const QUALITY: u8 = 85;
 const SETTLE: Duration = Duration::from_secs(3);
 const ROOM: f32 = 1.2;
 const NEAREST_WORN: f32 = 1.2;
+const AVATAR_RADIUS: f32 = 1.1;
 
 type Pixels = (u32, u32, Vec<u8>);
 type Encoded = Result<(u32, u32, Vec<u8>), String>;
@@ -56,6 +57,9 @@ fn keep(jpeg: &[u8]) -> Option<String> {
 
 impl App {
     fn mcp_frame(&self, object: Uuid) -> Result<(Vec3, f32), String> {
+        if object == self.world.agent_id {
+            return Ok((self.world.agent.position, AVATAR_RADIUS));
+        }
         let index = self.mcp_object_allowed(object)?;
         let now = Instant::now();
         let mut ids = vec![object];
@@ -101,7 +105,7 @@ impl App {
             .index_of_uuid(&object)
             .map(|index| crate::build::root_of(&self.world, index))
             .and_then(|root| self.world.objects.get(root))
-            .is_some_and(|root| root.is_attachment());
+            .is_some_and(|root| root.is_attachment() || object == self.world.agent_id);
         let from = self.camera.position - center;
         let usual = if worn { self.world.agent.yaw } else { from.y.atan2(from.x) };
         let turn = turn.map_or(usual, f32::to_radians);

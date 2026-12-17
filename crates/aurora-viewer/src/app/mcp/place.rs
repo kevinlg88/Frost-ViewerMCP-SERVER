@@ -114,7 +114,7 @@ impl App {
         Ok(Next::Enter(Stage::Place(Step::Arrive { before, at, alert })))
     }
 
-    fn mcp_point(&self, name: &str) -> Result<u8, String> {
+    pub(super) fn mcp_point(&self, name: &str) -> Result<u8, String> {
         if name.is_empty() {
             return Ok(0);
         }

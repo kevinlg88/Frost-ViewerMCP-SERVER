@@ -32,6 +32,9 @@ pub const OBJECT_TOUCH: &str = "object_touch";
 pub const SCRIPT_MENU_ANSWER: &str = "script_menu_answer";
 pub const SCRIPT_CONTROL: &str = "script_control";
 pub const SCENE_PHOTO: &str = "scene_photo";
+pub const LIVEMESH_STATUS: &str = "livemesh_status";
+pub const LIVEMESH_PREVIEW: &str = "livemesh_preview";
+pub const LIVEMESH_PLACE: &str = "livemesh_place";
 pub const OBJECT_REZ: &str = "object_rez";
 pub const OBJECT_DUPLICATE: &str = "object_duplicate";
 pub const AVATAR_WEAR: &str = "avatar_wear";
@@ -82,6 +85,9 @@ const ALL: &[&str] = &[
     SCRIPT_MENU_ANSWER,
     SCRIPT_CONTROL,
     SCENE_PHOTO,
+    LIVEMESH_STATUS,
+    LIVEMESH_PREVIEW,
+    LIVEMESH_PLACE,
     OBJECT_REZ,
     OBJECT_DUPLICATE,
     AVATAR_WEAR,
@@ -448,12 +454,43 @@ pub fn list() -> Vec<Value> {
              user's objects and returns behind the avatar afterwards. Without it, the picture is what the camera sees now.",
             true,
             json!({
-                "object_id": id("The user's object to frame; its root frames all of it"),
+                "object_id": id("The user's object to frame; its root frames all of it. The agent_id of viewer_status frames the user's avatar from the front"),
                 "angle": { "type": "number", "minimum": -360, "maximum": 360, "description": "Where the camera stands around it, in degrees: 0 is +X (east), 90 is +Y (north). Default: the side it is on, or the avatar's front for something worn" },
                 "elevation": { "type": "number", "minimum": -89, "maximum": 89, "description": "Degrees above the object (default 20)" },
                 "distance": { "type": "number", "minimum": 0.2, "maximum": 100, "description": "Meters from the object's middle; chosen to frame it when left out" },
             }),
             &[],
+        ),
+        tool(
+            LIVEMESH_STATUS,
+            "The LiveMesh preview: whether it is on, whether Blender is connected, and the meshes it sends, with their triangles, \
+             where they show and what could not be sent.",
+            true,
+            json!({}),
+            &[],
+        ),
+        tool(
+            LIVEMESH_PREVIEW,
+            "Turn the LiveMesh preview on or off. While it is on, the Aurora LiveMesh add-on in Blender can connect and its meshes show \
+             in this viewer only: rigged ones on the avatar, the others in world. Nothing is uploaded or charged. Off clears them.",
+            false,
+            json!({
+                "on": { "type": "boolean" },
+                "port": { "type": "integer", "minimum": 1024, "maximum": 65535, "description": "Local port the add-on connects to; leave out to keep the viewer's (17655)" },
+            }),
+            &["on"],
+        ),
+        tool(
+            LIVEMESH_PLACE,
+            "Place a previewed mesh that is not rigged, with its linkset: rez it in front of the avatar, drop it to the ground where it is, \
+             detach it, or attach it to the avatar. Only this viewer shows it.",
+            false,
+            json!({
+                "source_id": id("The mesh, as livemesh_status gives it"),
+                "action": { "type": "string", "enum": ["rez", "drop", "detach", "attach"] },
+                "point": text("For attach: attachment point by its name, such as Skull or Right Hand"),
+            }),
+            &["source_id", "action"],
         ),
         tool(
             OBJECT_REZ,

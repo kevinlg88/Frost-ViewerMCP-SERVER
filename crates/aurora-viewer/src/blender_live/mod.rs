@@ -438,6 +438,13 @@ impl Live {
         self.server.is_some()
     }
 
+    pub fn link(&self) -> (bool, Option<String>) {
+        self.server.as_ref().map_or((false, None), |server| {
+            let status = server.shared.status.lock();
+            (status.connected, status.error.clone())
+        })
+    }
+
     pub fn start(
         &mut self,
         supported: HashSet<String>,

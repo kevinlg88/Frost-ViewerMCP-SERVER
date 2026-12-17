@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 mod finish;
 mod folders;
+mod livemesh;
 mod market;
 mod notes;
 mod objects;
@@ -116,6 +117,7 @@ enum Stage {
     },
     Talk(talk::Step),
     Photo(photo::Step),
+    Live(livemesh::Step),
     Place(place::Step),
     Note(notes::Step),
     Finish(finish::Step),
@@ -227,6 +229,7 @@ impl Stage {
             Stage::Note(step) => step.limit(),
             Stage::Place(step) => step.limit(),
             Stage::Photo(step) => step.limit(),
+            Stage::Live(step) => step.limit(),
             Stage::Texture(step) => step.limit(),
             Stage::Talk(step) => step.limit(),
             Stage::Contents { .. } => CONTENTS_DEADLINE,
@@ -270,6 +273,7 @@ impl Stage {
             Stage::Photo(_) => "The photo was not ready in time.",
             Stage::Texture(_) => "The texture did not arrive in time.",
             Stage::Place(step) => step.late(),
+            Stage::Live(step) => step.late(),
             Stage::Note(step) => step.late(),
             Stage::Finish(step) => step.late(),
             Stage::Folder(_) => "The change was not confirmed in time. Look with inventory_list before retrying.",
@@ -713,6 +717,9 @@ impl App {
             tools::SCRIPT_MENU_ANSWER => self.mcp_answer_menu(arguments).map(|v| Next::Done(Ok(v))),
             tools::SCRIPT_CONTROL => self.mcp_script_control(arguments),
             tools::SCENE_PHOTO => self.mcp_photo(arguments),
+            tools::LIVEMESH_STATUS => Ok(Next::Done(Ok(self.mcp_live_status()))),
+            tools::LIVEMESH_PREVIEW => self.mcp_live_preview(arguments),
+            tools::LIVEMESH_PLACE => self.mcp_live_place(arguments),
             tools::OBJECT_REZ => self.mcp_rez_item(arguments),
             tools::OBJECT_DUPLICATE => self.mcp_duplicate(arguments),
             tools::AVATAR_WEAR => self.mcp_wear(arguments, true),
@@ -794,6 +801,7 @@ impl App {
             Stage::Trash { bin, request } => self.mcp_trashed(bin, request),
             Stage::Talk(step) => self.mcp_talk(step),
             Stage::Photo(step) => self.mcp_photo_step(step),
+            Stage::Live(step) => self.mcp_live_step(step),
             Stage::Place(step) => self.mcp_place_step(step),
             Stage::Note(step) => self.mcp_note_step(step),
             Stage::Finish(step) => self.mcp_finish_step(step),
