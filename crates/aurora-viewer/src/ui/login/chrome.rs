@@ -235,7 +235,7 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                let label = aurora_i18n::tr!("ui-login-aurora-viewer-v", value0 = aurora_version::version().to_string());
+                let label = aurora_i18n::tr!("common-aurora-viewer", value0 = aurora_version::version().to_string());
                 row_text(ui, icons, None, &label, p.muted);
                 let (icon, text, color) = update_state(p, info);
                 row_text(ui, icons, Some(icon), &text, color);

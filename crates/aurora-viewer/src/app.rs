@@ -584,7 +584,7 @@ const PAUSED_RESOLUTION_DIVISOR: u32 = 16;
 /// notifications), read from the branding folder: one file for the viewer,
 /// the README and the exe icon. Read through [`logo_png`]: as a const it
 /// was in the binary three times (one per module that reads it).
-static LOGO_PNG: &[u8] = include_bytes!("../../../assets/branding/aurora-logo.png");
+static LOGO_PNG: &[u8] = include_bytes!("../../../assets/branding/frost-logo.png");
 
 /// The wolf logo, from its one copy above.
 #[inline(never)]
