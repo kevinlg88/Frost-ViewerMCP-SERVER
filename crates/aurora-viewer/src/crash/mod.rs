@@ -47,6 +47,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+pub const REPORT_TO_AURORA: bool = false;
+
 const MAX_RECORD: u64 = 128 * 1024;
 const MAX_TRACE: u64 = 256 * 1024;
 static SESSION: OnceLock<Session> = OnceLock::new();

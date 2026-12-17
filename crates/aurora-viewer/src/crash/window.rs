@@ -117,7 +117,11 @@ struct Sending {
 impl Sending {
     fn new(dir: &Path, record: &super::Record) -> Self {
         let mut github = super::github::Session::new(record.demo);
-        let mut mode = record.crash_reports;
+        let mut mode = if super::REPORT_TO_AURORA {
+            record.crash_reports
+        } else {
+            CrashReports::Never
+        };
         let mut preview = false;
         let mut sent = super::read_limited(&dir.join("sent.txt"), 32)
             .ok()
