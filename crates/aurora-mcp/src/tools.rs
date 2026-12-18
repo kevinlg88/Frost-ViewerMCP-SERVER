@@ -35,6 +35,7 @@ pub const SCENE_PHOTO: &str = "scene_photo";
 pub const LIVEMESH_STATUS: &str = "livemesh_status";
 pub const LIVEMESH_PREVIEW: &str = "livemesh_preview";
 pub const LIVEMESH_PLACE: &str = "livemesh_place";
+pub const ANIMATION_PREVIEW: &str = "animation_preview";
 pub const OBJECT_REZ: &str = "object_rez";
 pub const OBJECT_DUPLICATE: &str = "object_duplicate";
 pub const AVATAR_WEAR: &str = "avatar_wear";
@@ -89,6 +90,7 @@ const ALL: &[&str] = &[
     LIVEMESH_STATUS,
     LIVEMESH_PREVIEW,
     LIVEMESH_PLACE,
+    ANIMATION_PREVIEW,
     OBJECT_REZ,
     OBJECT_DUPLICATE,
     AVATAR_WEAR,
@@ -457,6 +459,7 @@ pub fn list() -> Vec<Value> {
             true,
             json!({
                 "object_id": id("The user's object to frame; its root frames all of it. The agent_id of viewer_status frames the user's avatar from the front"),
+                "joint": text("Bone of the user's avatar to frame closely, such as mWristLeft or mHandMiddle2Right; leave object_id out"),
                 "angle": { "type": "number", "minimum": -360, "maximum": 360, "description": "Where the camera stands around it, in degrees: 0 is +X (east), 90 is +Y (north). Default: the side it is on, or the avatar's front for something worn" },
                 "elevation": { "type": "number", "minimum": -89, "maximum": 89, "description": "Degrees above the object (default 20)" },
                 "distance": { "type": "number", "minimum": 0.2, "maximum": 100, "description": "Meters from the object's middle; chosen to frame it when left out" },
@@ -493,6 +496,15 @@ pub fn list() -> Vec<Value> {
                 "point": text("For attach: attachment point by its name, such as Skull or Right Hand"),
             }),
             &["source_id", "action"],
+        ),
+        tool(
+            ANIMATION_PREVIEW,
+            "Play a .anim file from the user's computer on their avatar, over what already plays, in this viewer only: nothing is uploaded \
+             or charged and nobody else sees it. It replaces the previous preview; call it without path to stop. Tells which bones do not \
+             follow the file and which other animations use the same bones. Look at the result with scene_photo and its joint.",
+            false,
+            json!({ "path": text("Full path of a .anim file; leave out to stop the preview") }),
+            &[],
         ),
         tool(
             OBJECT_REZ,

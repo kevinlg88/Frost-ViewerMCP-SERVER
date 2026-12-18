@@ -10,6 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod animation;
 mod finish;
 mod folders;
 mod livemesh;
@@ -118,6 +119,7 @@ enum Stage {
     Talk(talk::Step),
     Photo(photo::Step),
     Live(livemesh::Step),
+    Animation(animation::Step),
     Place(place::Step),
     Note(notes::Step),
     Finish(finish::Step),
@@ -230,6 +232,7 @@ impl Stage {
             Stage::Place(step) => step.limit(),
             Stage::Photo(step) => step.limit(),
             Stage::Live(step) => step.limit(),
+            Stage::Animation(step) => step.limit(),
             Stage::Texture(step) => step.limit(),
             Stage::Talk(step) => step.limit(),
             Stage::Contents { .. } => CONTENTS_DEADLINE,
@@ -274,6 +277,7 @@ impl Stage {
             Stage::Texture(_) => "The texture did not arrive in time.",
             Stage::Place(step) => step.late(),
             Stage::Live(step) => step.late(),
+            Stage::Animation(step) => step.late(),
             Stage::Note(step) => step.late(),
             Stage::Finish(step) => step.late(),
             Stage::Folder(_) => "The change was not confirmed in time. Look with inventory_list before retrying.",
@@ -328,6 +332,7 @@ pub(super) struct Mcp {
     slm_asked: Option<aurora_net::slm::SlmRequest>,
     slm_reply: Option<aurora_net::slm::SlmReply>,
     shutter: photo::Shutter,
+    animation: Option<Uuid>,
     cards: HashMap<notes::Card, Result<Vec<u8>, String>>,
     cards_wanted: HashSet<notes::Card>,
     cap_errors: HashMap<u64, String>,
@@ -700,6 +705,7 @@ impl App {
     }
 
     fn stop_mcp_server(&mut self) {
+        self.mcp_stop_animation();
         self.mcp.server = None;
         self.mcp.pending.clear();
         self.mcp.verdicts.clear();
@@ -790,6 +796,7 @@ impl App {
             tools::LIVEMESH_STATUS => Ok(Next::Done(Ok(self.mcp_live_status()))),
             tools::LIVEMESH_PREVIEW => self.mcp_live_preview(arguments),
             tools::LIVEMESH_PLACE => self.mcp_live_place(arguments),
+            tools::ANIMATION_PREVIEW => self.mcp_animation(arguments),
             tools::OBJECT_REZ => self.mcp_rez_item(arguments),
             tools::OBJECT_DUPLICATE => self.mcp_duplicate(arguments),
             tools::AVATAR_WEAR => self.mcp_wear(arguments, true),
@@ -873,6 +880,7 @@ impl App {
             Stage::Talk(step) => self.mcp_talk(step),
             Stage::Photo(step) => self.mcp_photo_step(step),
             Stage::Live(step) => self.mcp_live_step(step),
+            Stage::Animation(step) => self.mcp_animation_step(step),
             Stage::Place(step) => self.mcp_place_step(step),
             Stage::Note(step) => self.mcp_note_step(step),
             Stage::Finish(step) => self.mcp_finish_step(step),

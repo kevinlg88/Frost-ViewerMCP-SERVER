@@ -8,6 +8,7 @@ const SETTLE: Duration = Duration::from_secs(3);
 const ROOM: f32 = 1.2;
 const NEAREST_WORN: f32 = 1.2;
 const AVATAR_RADIUS: f32 = 1.1;
+const JOINT_RADIUS: f32 = 0.15;
 
 type Pixels = (u32, u32, Vec<u8>);
 type Encoded = Result<(u32, u32, Vec<u8>), String>;
@@ -56,6 +57,14 @@ fn keep(jpeg: &[u8]) -> Option<String> {
 }
 
 impl App {
+    fn mcp_joint(&self, joint: &str) -> Result<(Vec3, f32), String> {
+        let index = self.world.avatar_lib.rig.names.get(joint);
+        let index = *index.ok_or_else(|| format!("The avatar has no bone named {joint}."))?;
+        let frame = crate::ik_edit::Frame::new(&self.world).ok_or("The avatar is not drawn yet.")?;
+        let place = frame.joints.get(index).ok_or("The avatar is not drawn yet.")?;
+        Ok((place.w_axis.truncate(), JOINT_RADIUS))
+    }
+
     fn mcp_frame(&self, object: Uuid) -> Result<(Vec3, f32), String> {
         if object == self.world.agent_id {
             return Ok((self.world.agent.position, AVATAR_RADIUS));
@@ -92,13 +101,21 @@ impl App {
         let turn = prims::one_number(arguments, "angle", -360.0, 360.0)?;
         let rise = number(arguments, "elevation", 20.0, -89.0, 89.0)?.to_radians();
         let asked = prims::one_number(arguments, "distance", 0.2, 100.0)?;
-        let Some(object) = optional_id(arguments, "object_id")? else {
+        let joint = text(arguments, "joint")?;
+        let object = match optional_id(arguments, "object_id")? {
+            Some(id) if !joint.is_empty() && id != self.world.agent_id => {
+                return Err("joint is a bone of the user's avatar: leave object_id out.".into());
+            }
+            None if !joint.is_empty() => Some(self.world.agent_id),
+            object => object,
+        };
+        let Some(object) = object else {
             return Ok(Next::Enter(Stage::Photo(Step::Settle {
                 at: Instant::now(),
                 moved: false,
             })));
         };
-        let (center, radius) = self.mcp_frame(object)?;
+        let (center, radius) = if joint.is_empty() { self.mcp_frame(object)? } else { self.mcp_joint(joint)? };
         let worn = self
             .world
             .objects
@@ -110,7 +127,7 @@ impl App {
         let usual = if worn { self.world.agent.yaw } else { from.y.atan2(from.x) };
         let turn = turn.map_or(usual, f32::to_radians);
         let toward = Vec3::new(turn.cos() * rise.cos(), turn.sin() * rise.cos(), rise.sin());
-        let nearest = if worn { NEAREST_WORN } else { 0.3 };
+        let nearest = if worn && joint.is_empty() { NEAREST_WORN } else { 0.3 };
         let framed = (radius * ROOM / (self.camera.fov_y / 2.0).sin().max(0.1)).clamp(nearest, 200.0);
         let distance = asked.unwrap_or(framed);
         self.camera

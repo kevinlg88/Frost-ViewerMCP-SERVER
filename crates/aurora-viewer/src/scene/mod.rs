@@ -8332,6 +8332,10 @@ impl Scene {
         }
     }
 
+    pub(crate) fn motions_of(&self, owner: &Uuid) -> Option<&anim::Controller> {
+        self.motions.get(owner).map(|motions| &**motions)
+    }
+
     /// "Reset skeleton" of an avatar or an animated object
     /// (LLVOAvatar::resetSkeleton): the rest skeleton is built again from
     /// the shape and the worn meshes on the next frame, and the pose held
