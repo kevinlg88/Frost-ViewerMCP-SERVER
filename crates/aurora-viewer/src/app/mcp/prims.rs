@@ -423,6 +423,7 @@ impl App {
             return Err("Nothing to change was given.".into());
         }
         let flags = o.update_flags;
+        let place = o.position;
         if let Some(shape) = wanted.shape {
             self.send(NetCommand::Build(BuildCmd::SetShape {
                 handle,
@@ -430,24 +431,25 @@ impl App {
                 shape: shape.to_raw(),
             }));
         }
-        let change = |position, rotation, scale, linked| TransformUpdate {
+        let change = |position, rotation, scale, linked, uniform| TransformUpdate {
             local_id,
             position,
             rotation,
             scale,
             linked,
-            uniform: false,
+            uniform,
         };
         if wanted.size.is_some() {
+            let keep_place = (!is_root && wanted.position.is_none()).then_some(place);
             self.send(NetCommand::Build(BuildCmd::Transform {
                 handle,
-                updates: vec![change(None, None, wanted.size, false)],
+                updates: vec![change(keep_place, None, wanted.size, false, false)],
             }));
         }
         if wanted.position.is_some() || wanted.rotation.is_some() {
             self.send(NetCommand::Build(BuildCmd::Transform {
                 handle,
-                updates: vec![change(wanted.position, wanted.rotation, None, is_root)],
+                updates: vec![change(wanted.position, wanted.rotation, None, is_root, false)],
             }));
         }
         if let Some(phantom) = wanted.phantom {
