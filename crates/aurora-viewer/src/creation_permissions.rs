@@ -152,6 +152,11 @@ impl Defaults {
                     *permissions = self.for_item(NewItem::Note);
                 }
             }
+            NetCommand::CreateGestureItem { permissions, .. } => {
+                if permissions.is_none() {
+                    *permissions = self.for_item(NewItem::Gesture);
+                }
+            }
             NetCommand::CreateSettingsItem { next_owner_mask, .. } => {
                 if next_owner_mask.is_none() {
                     *next_owner_mask = self.for_item(NewItem::Settings(0)).map(|p| p.next_owner);

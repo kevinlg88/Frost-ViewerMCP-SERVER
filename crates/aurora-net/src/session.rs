@@ -3438,6 +3438,15 @@ impl Session<'_> {
             } => {
                 self.create_notecard_item(request, parent, name, data, permissions);
             }
+            NetCommand::CreateGestureItem {
+                request,
+                parent,
+                name,
+                data,
+                permissions,
+            } => {
+                self.create_gesture_item(request, parent, name, data, permissions);
+            }
             NetCommand::CreateScriptItem {
                 request,
                 parent,

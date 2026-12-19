@@ -43,6 +43,7 @@ pub const AVATAR_TAKE_OFF: &str = "avatar_take_off";
 pub const NOTECARD_READ: &str = "notecard_read";
 pub const NOTECARD_SAVE: &str = "notecard_save";
 pub const NOTECARD_CREATE: &str = "notecard_create";
+pub const GESTURE_CREATE: &str = "gesture_create";
 pub const OBJECT_LIGHT: &str = "object_light";
 pub const OBJECT_MATERIAL: &str = "object_material";
 pub const TEXTURE_UPLOAD: &str = "texture_upload";
@@ -98,6 +99,7 @@ const ALL: &[&str] = &[
     NOTECARD_READ,
     NOTECARD_SAVE,
     NOTECARD_CREATE,
+    GESTURE_CREATE,
     OBJECT_LIGHT,
     OBJECT_MATERIAL,
     TEXTURE_UPLOAD,
@@ -573,6 +575,37 @@ pub fn list() -> Vec<Value> {
                 "folder_id": id("Folder to create it in; the Notecards folder when left out"),
             }),
             &["name", "text"],
+        ),
+        tool(
+            GESTURE_CREATE,
+            "Create a new gesture in an inventory folder: its steps play in order when the resident plays it or says its trigger. \
+             It is created inactive and without a keyboard shortcut. Nothing is charged.",
+            false,
+            json!({
+                "name": text("Name, 63 characters at most"),
+                "trigger": text("One word that plays it when typed in chat, such as /open; leave out for none"),
+                "replace_with": text("What is said instead of the trigger; leave out to say nothing"),
+                "steps": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "type": { "type": "string", "enum": ["chat", "animation", "sound", "wait"] },
+                            "text": text("For chat: the line said in local chat, or on a channel as /7 command"),
+                            "item_id": id("For animation and sound: the inventory item"),
+                            "stop": { "type": "boolean", "description": "For animation: stop it instead of starting it" },
+                            "seconds": { "type": "number", "minimum": 0, "maximum": 3600, "description": "For wait" },
+                            "until_animations_end": { "type": "boolean", "description": "For wait" },
+                        },
+                        "required": ["type"],
+                        "additionalProperties": false,
+                    },
+                },
+                "folder_id": id("Folder to create it in; the Gestures folder when left out"),
+            }),
+            &["name", "steps"],
         ),
         tool(
             OBJECT_LIGHT,

@@ -3605,20 +3605,30 @@ impl App {
                 });
                 return;
             }
-            if let NetCommand::CreateNotecardItem {
-                request,
-                parent,
-                name,
-                data,
-                permissions,
-            } = &cmd
-            {
+            let demo_content = match &cmd {
+                NetCommand::CreateNotecardItem {
+                    request,
+                    parent,
+                    name,
+                    data,
+                    permissions,
+                } => Some((request, parent, name, data, permissions, 7, 7)),
+                NetCommand::CreateGestureItem {
+                    request,
+                    parent,
+                    name,
+                    data,
+                    permissions,
+                } => Some((request, parent, name, data, permissions, 21, 20)),
+                _ => None,
+            };
+            if let Some((request, parent, name, data, permissions, asset_type, inv_type)) = demo_content {
                 let item = aurora_net::inventory::InvItem {
                     id: uuid::Uuid::new_v4(),
                     parent: *parent,
                     name: name.clone(),
-                    asset_type: 7,
-                    inv_type: 7,
+                    asset_type,
+                    inv_type,
                     asset_id: uuid::Uuid::new_v4(),
                     owner: self.world.agent_id,
                     creator: self.world.agent_id,

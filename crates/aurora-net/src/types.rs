@@ -2666,6 +2666,15 @@ pub enum NetCommand {
         data: Vec<u8>,
         permissions: Option<crate::inventory::upload::Permissions>,
     },
+    /// Create a named gesture, then upload it after the matching inventory
+    /// callback. Uses UpdateGestureAgentInventory, without a fee.
+    CreateGestureItem {
+        request: Uuid,
+        parent: Uuid,
+        name: String,
+        data: Vec<u8>,
+        permissions: Option<crate::inventory::upload::Permissions>,
+    },
     /// A recovered script (LLScriptRecoverQueue::recoverNext /
     /// onCreateScript): CreateInventoryItem, then its text through
     /// UpdateScriptAgent, compiled for Mono. Answered by

@@ -631,6 +631,59 @@ impl Session<'_> {
         self.send_main(&message, true);
     }
 
+    /// create_inventory_item for AT_GESTURE, its content uploaded once the
+    /// callback names it, exactly as for notecards.
+    pub(super) fn create_gesture_item(
+        &mut self,
+        request: Uuid,
+        parent: Uuid,
+        name: String,
+        data: Vec<u8>,
+        permissions: Option<crate::inventory::upload::Permissions>,
+    ) {
+        let caps = self.main_cap("UpdateGestureAgentInventory").zip(self.main_cap("FetchInventory2"));
+        let valid =
+            !parent.is_nil() && !name.trim().is_empty() && name.len() <= 255 && aurora_assets::gesture::Gesture::decode(&data).is_ok();
+        let Some(caps) = caps.filter(|_| valid && self.asset_imports.settings.len() < 8) else {
+            emit(
+                self.sh,
+                NetEvent::InventoryContentSaved {
+                    request,
+                    item: Uuid::nil(),
+                    result: Err(aurora_i18n::tr!("session-saving-is-unavailable-in-this-region").into()),
+                },
+            );
+            return;
+        };
+        let (asset, inventory, subtype) = crate::inventory::operations::NewItem::Gesture.types();
+        let callback = self.inventory_callback(false);
+        let mut message = CreateInventoryItem::default();
+        message.agent_data.agent_id = self.agent_id();
+        message.agent_data.session_id = self.session_id();
+        message.inventory_block.folder_id = parent;
+        message.inventory_block.callback_id = callback;
+        message.inventory_block.next_owner_mask = permissions.map_or(0x7fff_ffff, |rights| rights.next_owner);
+        if let Some(rights) = permissions {
+            self.remember_creation_permissions(callback, parent, i32::from(asset), rights);
+        }
+        message.inventory_block.type_ = asset;
+        message.inventory_block.inv_type = inventory;
+        message.inventory_block.wearable_type = subtype;
+        message.inventory_block.name = str_field(&name);
+        self.asset_imports.settings.insert(
+            callback,
+            SettingsCreate {
+                started: Instant::now(),
+                request,
+                folder: parent,
+                data,
+                caps,
+                asset_type: i32::from(asset),
+            },
+        );
+        self.send_main(&message, true);
+    }
+
     /// LLScriptRecoverQueue::recoverNext (indra/newview/
     /// llfloaterscriptrecover.cpp): a script item under `parent` with
     /// PERM_MOVE | PERM_TRANSFER for the next owner and no transaction, its

@@ -13,6 +13,7 @@ use uuid::Uuid;
 mod animation;
 mod finish;
 mod folders;
+mod gesture;
 mod livemesh;
 mod market;
 mod notes;
@@ -89,6 +90,9 @@ enum Action {
 }
 
 enum Stage {
+    Gesture {
+        request: Uuid,
+    },
     Ask {
         id: Uuid,
         action: Action,
@@ -279,6 +283,7 @@ impl Stage {
             Stage::Live(step) => step.late(),
             Stage::Animation(step) => step.late(),
             Stage::Note(step) => step.late(),
+            Stage::Gesture { .. } => "The new gesture was not confirmed in time. Look for it before creating it again.",
             Stage::Finish(step) => step.late(),
             Stage::Folder(_) => "The change was not confirmed in time. Look with inventory_list before retrying.",
             Stage::Package(_) => "The folder was not confirmed in time. Look with marketplace_listings before retrying.",
@@ -804,6 +809,7 @@ impl App {
             tools::NOTECARD_READ => self.mcp_read_card(arguments),
             tools::NOTECARD_SAVE => self.mcp_save_card(arguments),
             tools::NOTECARD_CREATE => self.mcp_create_card(arguments),
+            tools::GESTURE_CREATE => self.mcp_create_gesture(arguments),
             tools::OBJECT_LIGHT => self.mcp_light(arguments),
             tools::OBJECT_MATERIAL => self.mcp_material(arguments),
             tools::TEXTURE_UPLOAD => self.mcp_texture_upload(arguments),
@@ -883,6 +889,7 @@ impl App {
             Stage::Animation(step) => self.mcp_animation_step(step),
             Stage::Place(step) => self.mcp_place_step(step),
             Stage::Note(step) => self.mcp_note_step(step),
+            Stage::Gesture { request } => self.mcp_gesture_created(request),
             Stage::Finish(step) => self.mcp_finish_step(step),
             Stage::Package(package) => self.mcp_packaged(package),
             Stage::Folder(step) => self.mcp_folder_step(step),
