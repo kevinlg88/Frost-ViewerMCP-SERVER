@@ -6403,7 +6403,8 @@ impl World {
                 }
             }
             d::MESSAGEBOX | d::FROM_TASK_AS_ALERT => {
-                n.push(Kind::Alert, from, im.message.clone(), Data::None);
+                let id = n.push(Kind::Alert, from, im.message.clone(), Data::None);
+                n.set_section(id, notification_history::Section::ToDo);
             }
             // a notice opened in the group profile's Notices tab
             d::GROUP_NOTICE_REQUESTED => return self.group_data.on_notice_im(im),

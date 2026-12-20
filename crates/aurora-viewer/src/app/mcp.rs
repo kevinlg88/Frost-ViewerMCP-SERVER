@@ -1674,13 +1674,8 @@ impl App {
         }
     }
 
-    fn mcp_notice(&mut self, title: String) {
-        self.world.notifications.push(
-            crate::world::notifications::Kind::Info,
-            title,
-            "",
-            crate::world::notifications::Data::None,
-        );
+    pub(super) fn mcp_notice(&mut self, title: String) {
+        self.world.notifications.push_ai(title);
     }
 
     fn mcp_ask_contents(&mut self, arguments: &Value) -> Result<Next, String> {

@@ -357,6 +357,8 @@ impl World {
         let id = self
             .notifications
             .push(Kind::Info, aurora_i18n::tr!("world-payments-received-title"), text, Data::None);
+        // money received is ours to see, not the system's information
+        self.notifications.set_section(id, super::notification_history::Section::ToDo);
         let notice = self.notice_of(id, super::attention::Open::Notifications);
         self.ask_attention(super::attention::Cause::Notice, notice);
     }

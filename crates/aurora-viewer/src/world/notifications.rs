@@ -32,7 +32,7 @@
 //! permissions, llLoadURL), with the answers SL expects
 //! (LLOfferInfo, LLScriptFloater, LLPanelNotification in Firestorm).
 
-use super::notification_history::{self as history, Entry, Follow, Look, Outcome};
+use super::notification_history::{self as history, Entry, Follow, Look, Outcome, Section};
 pub use super::notification_history::{NameLink, NameTarget};
 use aurora_net::NetCommand;
 use std::collections::{HashMap, HashSet};
@@ -405,6 +405,8 @@ pub struct Notification {
     /// Shown as a toast only: never listed under the bell nor counted, and
     /// dropped when its toast ends.
     pub transient: bool,
+    /// The tab it is listed under.
+    pub section: Section,
     /// Listed without a toast (a notification of Firestorm with
     /// show_toast="false"): it waits under the bell.
     pub quiet: bool,
@@ -490,6 +492,22 @@ impl Kind {
     }
 }
 
+/// The tab of a new notification: information and alerts of the viewer, the
+/// grid and the region are the system's; what waits for an answer, what a
+/// person sent and the rest go to "To do". `Notifications::set_section`
+/// corrects the few whose kind does not tell (a payment received).
+fn section_of(kind: Kind, data: &Data) -> Section {
+    let system = matches!(
+        data,
+        Data::None | Data::RegionRestart | Data::Update { .. } | Data::Complexity { .. }
+    );
+    if system && matches!(kind, Kind::Info | Kind::Alert) {
+        Section::System
+    } else {
+        Section::ToDo
+    }
+}
+
 /// A place link in a text (a teleport offer's SLURL), for "Show the place".
 fn place_link(text: &str) -> Option<String> {
     text.split_whitespace()
@@ -523,6 +541,7 @@ impl Notification {
             follow,
             // (`Notifications::take_departures` knows)
             named: false,
+            section: self.section,
         }
     }
 
@@ -813,6 +832,7 @@ impl Notifications {
 
     pub fn push(&mut self, kind: Kind, title: impl Into<String>, body: impl Into<String>, data: Data) -> u64 {
         self.next += 1;
+        let section = section_of(kind, &data);
         self.list.push(Notification {
             id: self.next,
             time: SystemTime::now(),
@@ -824,18 +844,38 @@ impl Notifications {
             data,
             text: String::new(),
             transient: false,
+            section,
             quiet: false,
             maturity: 0,
         });
         if self.list.len() > MAX {
-            // drop the oldest that needs no answer
-            if let Some(i) = self.list.iter().position(|n| !n.interactive()) {
+            // drop the AI's oldest, or the oldest that needs no answer
+            let ai = self.list.iter().position(|n| n.section == Section::Ai);
+            if let Some(i) = ai.or_else(|| self.list.iter().position(|n| !n.interactive())) {
                 self.list.remove(i);
             } else {
                 self.list.remove(0);
             }
         }
         self.next
+    }
+
+    /// List the notification `id` under another tab than its kind's.
+    pub fn set_section(&mut self, id: u64, section: Section) {
+        if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
+            n.section = section;
+        }
+    }
+
+    /// What the AI did: its card shows as it happens, but below the others
+    /// and never in their place, and it is listed under its own tab with no
+    /// count on the bell.
+    pub fn push_ai(&mut self, title: impl Into<String>) -> u64 {
+        let id = self.push(Kind::Info, title, "", Data::None);
+        if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
+            n.section = Section::Ai;
+        }
+        id
     }
 
     /// send_join_group_response: Accept on an invitation with a fee asks
@@ -976,8 +1016,22 @@ impl Notifications {
         self.list.iter().filter(|n| !n.transient)
     }
 
+    /// What the bell counts: everything unread but the AI's.
     pub fn unread(&self) -> usize {
-        self.listed().filter(|n| !n.read).count()
+        self.listed().filter(|n| !n.read && n.section != Section::Ai).count()
+    }
+
+    pub fn unread_in(&self, section: Section) -> usize {
+        self.listed().filter(|n| !n.read && n.section == section).count()
+    }
+
+    pub fn any_in(&self, section: Section) -> bool {
+        self.listed().any(|n| n.section == section)
+    }
+
+    /// Something is listed besides what the AI did.
+    pub fn any_for_us(&self) -> bool {
+        self.listed().any(|n| n.section != Section::Ai)
     }
 
     pub fn mark_all_read(&mut self) {
@@ -992,6 +1046,23 @@ impl Notifications {
     pub fn read_all(&mut self) {
         self.clear_info();
         self.mark_all_read();
+    }
+
+    /// `read_all` for one tab only.
+    pub fn read_section(&mut self, section: Section) {
+        self.clear_section(section);
+        self.mark_section_read(section);
+    }
+
+    pub fn mark_section_read(&mut self, section: Section) {
+        for n in self.list.iter_mut().filter(|n| n.section == section) {
+            n.read = true;
+        }
+    }
+
+    /// `clear_info` for one tab only.
+    pub fn clear_section(&mut self, section: Section) {
+        self.list.retain(|n| n.section != section || n.interactive());
     }
 
     /// Remove everything that does not wait for an answer.
@@ -1033,6 +1104,7 @@ impl Notifications {
         if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
             n.time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(e.time);
             n.name_links = e.name_links.clone();
+            n.section = e.section;
         }
         if e.named {
             self.name_resident(id);

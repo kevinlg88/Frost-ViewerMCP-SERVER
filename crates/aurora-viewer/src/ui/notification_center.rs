@@ -25,7 +25,7 @@ use crate::settings::PresencePosition;
 use crate::theme::Palette;
 use crate::world::World;
 use crate::world::chat_log::format::Slt;
-use crate::world::notification_history::{self as history, Entry, Follow, History, Outcome};
+use crate::world::notification_history::{self as history, Entry, Follow, History, Outcome, Section};
 use crate::world::notifications::{Data, Kind, Notification, Notifications, Response};
 use aurora_i18n::UiUpper;
 use egui::{Rangef, Rect, RichText, Vec2};
@@ -52,6 +52,8 @@ pub const UNROLL: f32 = 0.22;
 pub const FOLD: f64 = 0.26;
 /// Cards shown rolled out at once; the others wait behind "+ N more".
 pub const MAX_PEEK: usize = 3;
+/// What the AI does, shown as it happens below them: its newest cards.
+pub const MAX_AI_PEEK: usize = 2;
 /// The bell's bounce and ring (380 and 520 ms).
 const BUMP: f64 = 0.38;
 const RING: f64 = 0.52;
@@ -73,13 +75,31 @@ pub struct Peek {
     /// it stays out until answered, like the Legacy Viewer's script
     /// floaters (no time left, no fold).
     pub pinned: bool,
+    /// What the AI did: below the other cards, in a room of its own.
+    pub ai: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
     ToDo,
+    System,
+    Ai,
     History,
+}
+
+impl Tab {
+    const ALL: [Tab; 4] = [Tab::ToDo, Tab::System, Tab::Ai, Tab::History];
+
+    /// The notifications it lists (None: the history).
+    pub fn section(self) -> Option<Section> {
+        match self {
+            Tab::ToDo => Some(Section::ToDo),
+            Tab::System => Some(Section::System),
+            Tab::Ai => Some(Section::Ai),
+            Tab::History => None,
+        }
+    }
 }
 
 /// What the center remembers from one frame to the next.
@@ -88,6 +108,10 @@ pub struct CenterUi {
     pub peek: Vec<Peek>,
     pub tab: Tab,
     pub query: String,
+    /// The section the history shows.
+    pub history: Section,
+    /// The list was open last frame (`start_on_news`).
+    was_open: bool,
     last_seen: u64,
     last_time: Option<f64>,
     /// The panel's rectangle last frame (hovering it pauses the cards).
@@ -106,6 +130,21 @@ pub struct CenterUi {
     unrolled_height: f32,
     /// The width of the panel's content this frame.
     inner_width: f32,
+}
+
+impl CenterUi {
+    /// The list opens on what waits: "To do", else the system's
+    /// information, whatever tab was left there (the history stays).
+    pub fn start_on_news(&mut self, list: &Notifications, open: bool) {
+        if open && !self.was_open && self.tab != Tab::History {
+            if list.any_in(Section::ToDo) {
+                self.tab = Tab::ToDo;
+            } else if list.any_in(Section::System) {
+                self.tab = Tab::System;
+            }
+        }
+        self.was_open = open;
+    }
 }
 
 /// What the frame tells the center besides its notifications.
@@ -161,10 +200,13 @@ fn card(n: &Notification) -> bool {
     !n.transient || matches!(n.data, Data::Message { .. } | Data::Complexity { .. })
 }
 
-/// The count on the bell: what waits in "To do", without the cards still
-/// rolled out (they are counted when they fold in).
+/// The count on the bell: what waits in "To do" and under "System", without
+/// the cards still rolled out (they are counted when they fold in) nor what
+/// the AI did.
 pub fn bell_count(list: &Notifications, c: &CenterUi) -> usize {
-    list.listed().filter(|n| !n.read && !c.peek.iter().any(|p| p.id == n.id)).count()
+    list.listed()
+        .filter(|n| !n.read && n.section != Section::Ai && !c.peek.iter().any(|p| p.id == n.id))
+        .count()
 }
 
 /// Advance the cards: new arrivals unroll (unless the bell is paused, a
@@ -199,6 +241,7 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
                 left: total,
                 folding: None,
                 pinned: false,
+                ai: n.section == Section::Ai,
             });
         }
     }
@@ -231,6 +274,7 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
                 left: SHOW_ANSWER,
                 folding: None,
                 pinned: true,
+                ai: false,
             });
             back = true;
         }
@@ -249,9 +293,11 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
             }
         }
     }
-    let before = c.peek.len();
+    // (the AI's cards leave without ringing the bell, which does not count them)
+    let ours = |c: &CenterUi| c.peek.iter().filter(|p| !p.ai).count();
+    let before = ours(c);
     c.peek.retain(|p| p.folding.is_none_or(|t| m.now - t < FOLD));
-    let folded = before != c.peek.len();
+    let folded = before != ours(c);
     // the friends' toasts, once the cards of this frame are known
     presence::advance(&mut c.presence, m.now, m.under_bell && (m.open || !c.peek.is_empty()));
     c.presence.retain(|t| list.list.iter().any(|n| n.id == t.id));
@@ -283,16 +329,21 @@ pub fn bell_anchor(bell: Option<Rect>, screen: Rect) -> Rect {
     })
 }
 
-/// The cards shown rolled out (the newest three) and how many wait behind.
+/// The cards shown rolled out (the newest three, bottom to top) and how many
+/// wait behind. What the AI did has its own room below them (the newest two)
+/// and is not counted behind: its tab has it.
 pub fn visible(c: &CenterUi) -> (Vec<Peek>, usize) {
     // the script menus waiting for an answer first (the newest three), the
     // newest other cards in the room left; the rest waits behind "+ N more"
     let mut keep: Vec<usize> = (0..c.peek.len()).rev().filter(|i| c.peek[*i].pinned).take(MAX_PEEK).collect();
     let room = MAX_PEEK - keep.len();
-    keep.extend((0..c.peek.len()).rev().filter(|i| !c.peek[*i].pinned).take(room));
-    keep.sort_unstable();
+    let others = |ai: bool| (0..c.peek.len()).rev().filter(move |i| !c.peek[*i].pinned && c.peek[*i].ai == ai);
+    keep.extend(others(false).take(room));
+    keep.extend(others(true).take(MAX_AI_PEEK));
+    keep.sort_unstable_by_key(|i| (!c.peek[*i].ai, *i));
     let shown: Vec<Peek> = keep.iter().map(|i| c.peek[*i].clone()).collect();
-    let behind = c.peek.len() - shown.len();
+    let ours = |peek: &[Peek]| peek.iter().filter(|p| !p.ai).count();
+    let behind = ours(&c.peek) - ours(&shown);
     (shown, behind)
 }
 
@@ -430,7 +481,8 @@ pub fn show(
     let (presence, peek) = (&nui.center.presence, &nui.center.peek);
     list.list
         .retain(|n| !n.transient || presence.iter().any(|t| t.id == n.id) || peek.iter().any(|p| p.id == n.id));
-    let listed_now = list.listed().next().is_some();
+    nui.center.start_on_news(list, nui.open);
+    let listed_now = list.any_for_us();
     if nui.open && super::notifications::list_emptied(nui.was_listed, listed_now, nui.center.tab) {
         nui.open = false;
     }
@@ -672,8 +724,8 @@ fn rolled_out(
     }
 }
 
-/// The full list: "To do" and "History" tabs, "Mark all read", the paused
-/// bell's banner.
+/// The full list: "To do", "System", "AI" and "History" tabs, "Mark all
+/// read" (of the tab shown), the paused bell's banner.
 #[allow(clippy::too_many_arguments)]
 fn full_list(
     ui: &mut egui::Ui,
@@ -699,7 +751,10 @@ fn full_list(
                 .color(p.ink),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let any = list.listed().any(|n| !n.interactive() || !n.read);
+            let section = nui.center.tab.section();
+            let any = list
+                .listed()
+                .any(|n| section.is_none_or(|s| s == n.section) && (!n.interactive() || !n.read));
             if ui
                 .add_enabled(
                     any,
@@ -713,7 +768,10 @@ fn full_list(
                 .on_hover_text(aurora_i18n::tr!("ui-notifications-mark-all-read-tip"))
                 .clicked()
             {
-                list.read_all();
+                match section {
+                    Some(section) => list.read_section(section),
+                    None => list.read_all(),
+                }
             }
         });
     });
@@ -774,14 +832,18 @@ fn full_list(
             });
     }
     ui.add_space(4.0);
-    tabs(ui, p, &mut nui.center.tab);
+    tabs(ui, p, &mut nui.center.tab, list);
     ui.add_space(4.0);
     let max_h = (ui.ctx().content_rect().height() * 0.65).min(ui.available_height().max(0.0));
-    match nui.center.tab {
-        Tab::ToDo => {
-            if list.listed().next().is_none() {
-                empty(ui, p, aurora_i18n::tr!("ui-notifications-nothing-to-do"));
+    match nui.center.tab.section() {
+        Some(section) => {
+            if !list.any_in(section) {
+                empty(ui, p, nothing_in(section));
                 return;
+            }
+            // seen here, what the AI did is no longer news
+            if section == Section::Ai {
+                list.mark_section_read(section);
             }
             egui::ScrollArea::vertical()
                 .max_height(max_h)
@@ -791,7 +853,12 @@ fn full_list(
                     // the region restart pinned at the top, then newest first
                     let pinned = |n: &Notification| matches!(n.data, Data::RegionRestart);
                     for first in [true, false] {
-                        for n in list.list.iter_mut().rev().filter(|n| !n.transient && pinned(n) == first) {
+                        for n in list
+                            .list
+                            .iter_mut()
+                            .rev()
+                            .filter(|n| !n.transient && n.section == section && pinned(n) == first)
+                        {
                             if let Some(r) = center_card(ui, p, icons, world, env, &mut nui.wanted_pics, &mut nui.wanted_images, n, false) {
                                 answers.push((n.id, r));
                             }
@@ -799,22 +866,42 @@ fn full_list(
                     }
                 });
         }
-        Tab::History => history_list(ui, p, icons, world, hist, &mut nui.center.query, max_h, asks, &nui.privacy),
+        None => {
+            let (section, query) = (&mut nui.center.history, &mut nui.center.query);
+            history_list(ui, p, icons, world, hist, section, query, max_h, asks, &nui.privacy)
+        }
     }
 }
 
-/// The "To do" / "History" tabs of a list (Aurora's center and Firestorm's
-/// well); returns whether the history is shown.
-pub(super) fn tabs(ui: &mut egui::Ui, p: &Palette, tab: &mut Tab) -> bool {
-    let options = [
-        (aurora_i18n::tr!("ui-notifications-to-do"), false),
-        (aurora_i18n::tr!("ui-notifications-history"), false),
-    ];
-    let mut i = usize::from(*tab == Tab::History);
-    if super::widgets::segmented(ui, p, &mut i, &options) {
-        *tab = if i == 1 { Tab::History } else { Tab::ToDo };
+/// The empty list of `section`.
+pub(super) fn nothing_in(section: Section) -> &'static str {
+    match section {
+        Section::ToDo => aurora_i18n::tr!("ui-notifications-nothing-to-do"),
+        Section::System => aurora_i18n::tr!("ui-notifications-nothing-system"),
+        Section::Ai => aurora_i18n::tr!("ui-notifications-nothing-ai"),
     }
-    *tab == Tab::History
+}
+
+/// The "To do", "System", "AI" and "History" tabs of a list (Aurora's
+/// center and Firestorm's well), each with what is unread in it.
+pub(super) fn tabs(ui: &mut egui::Ui, p: &Palette, tab: &mut Tab, list: &Notifications) {
+    let labels = Tab::ALL.map(|t| {
+        let name = match t {
+            Tab::ToDo => aurora_i18n::tr!("ui-notifications-to-do"),
+            Tab::System => aurora_i18n::tr!("ui-notifications-system"),
+            Tab::Ai => aurora_i18n::tr!("ui-notifications-ai"),
+            Tab::History => aurora_i18n::tr!("ui-notifications-history"),
+        };
+        match t.section().map_or(0, |s| list.unread_in(s)) {
+            0 => name.to_owned(),
+            n => format!("{name} {n}"),
+        }
+    });
+    let options = labels.each_ref().map(|l| (l.as_str(), false));
+    let mut i = Tab::ALL.iter().position(|t| t == tab).unwrap_or(0);
+    if super::widgets::segmented(ui, p, &mut i, &options) {
+        *tab = Tab::ALL[i];
+    }
 }
 
 /// The history with its search, by day, and the action left on each entry
@@ -826,11 +913,25 @@ pub(super) fn history_list(
     icons: &Icons,
     world: &World,
     hist: &mut History,
+    section: &mut Section,
     query: &mut String,
     max_h: f32,
     asks: &mut Vec<Ask>,
     privacy: &crate::world::rlva::privacy::TextFilter,
 ) {
+    let options = [
+        (aurora_i18n::tr!("ui-notifications-notices"), false),
+        (aurora_i18n::tr!("ui-notifications-system"), false),
+        (aurora_i18n::tr!("ui-notifications-ai"), false),
+    ];
+    let mut i = Section::ALL.iter().position(|s| s == section).unwrap_or(0);
+    ui.push_id("notification_history_section", |ui| {
+        if super::widgets::segmented(ui, p, &mut i, &options) {
+            *section = Section::ALL[i];
+        }
+    });
+    let section = *section;
+    ui.add_space(4.0);
     // laid out from the right: the button takes the width of its label in
     // every language ("Effacer l'historique"), the search field the rest; one
     // row high, or Align::Center would centre it in the panel's height
@@ -838,7 +939,7 @@ pub(super) fn history_list(
     ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if ui
             .add_enabled(
-                !hist.is_empty(),
+                !hist.is_empty(section),
                 egui::Button::new(
                     RichText::new(aurora_i18n::tr!("ui-notifications-clear-history"))
                         .size(11.5)
@@ -848,7 +949,7 @@ pub(super) fn history_list(
             )
             .clicked()
         {
-            hist.clear();
+            hist.clear(section);
         }
         {
             let width = ui.available_width();
@@ -862,6 +963,7 @@ pub(super) fn history_list(
     let query = query.trim().to_lowercase();
     let found: Vec<(usize, Entry)> = history::search(hist, "")
         .into_iter()
+        .filter(|(_, e)| e.section == section)
         .filter_map(|(i, e)| {
             let mut e = e.clone();
             hide_teleport_history_location(&mut e, world.rlva.has("showloc"));

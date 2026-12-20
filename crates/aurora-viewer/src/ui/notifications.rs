@@ -1154,31 +1154,36 @@ fn update_toasts(list: &mut Notifications, nui: &mut NotifUi, now: f64, message_
 
 /// The toasts drawn (oldest first) and how many wait behind them: the
 /// scripted windows first (the newest three), the newest others in the
-/// room left, as Aurora's center does (`notification_center::visible`). In
+/// room left, what the AI did below in its own room, as Aurora's center does
+/// (`notification_center::visible`). In
 /// do not disturb only the script menus come out; the rest waits there. In
 /// mouselook (`scripts_only`) only what awaits an answer
 /// (`clear_view_shows`).
 fn shown_toasts(list: &Notifications, nui: &NotifUi, dnd: bool, scripts_only: bool) -> (Vec<u64>, usize) {
-    let drawn: Vec<(u64, bool)> = nui
+    use crate::world::notification_history::Section;
+    let drawn: Vec<(u64, bool, bool)> = nui
         .toasts
         .iter()
         .filter_map(|(id, _)| list.list.iter().find(|n| n.id == *id))
         .filter(|n| !dnd || super::notification_center::dnd_shows(n))
         .filter(|n| clear_view_shows(n, scripts_only, true))
-        .map(|n| (n.id, n.stays_until_answered()))
+        .map(|n| (n.id, n.stays_until_answered(), n.section == Section::Ai))
         .collect();
-    let mut keep: Vec<u64> = drawn.iter().rev().filter(|t| t.1).take(MAX_TOASTS).map(|t| t.0).collect();
+    let mut keep: Vec<&(u64, bool, bool)> = drawn.iter().rev().filter(|t| t.1).take(MAX_TOASTS).collect();
     let room = MAX_TOASTS - keep.len();
-    keep.extend(drawn.iter().rev().filter(|t| !t.1).take(room).map(|t| t.0));
-    keep.sort_unstable();
-    let behind = drawn.len() - keep.len();
-    (keep, behind)
+    let others = |ai: bool| drawn.iter().rev().filter(move |t| !t.1 && t.2 == ai);
+    keep.extend(others(false).take(room));
+    keep.extend(others(true).take(super::notification_center::MAX_AI_PEEK));
+    keep.sort_unstable_by_key(|t| (!t.2, t.0));
+    let behind = drawn.iter().filter(|t| !t.2).count() - keep.iter().filter(|t| !t.2).count();
+    (keep.into_iter().map(|t| t.0).collect(), behind)
 }
 
 /// Port of LLSysWellWindow::removeItemByID (indra/newview/llsyswellwindow.cpp):
 /// close when the To Do list becomes empty.
 pub(crate) fn list_emptied(was_listed: bool, listed_now: bool, tab: super::notification_center::Tab) -> bool {
-    tab == super::notification_center::Tab::ToDo && was_listed && !listed_now
+    use super::notification_center::Tab;
+    matches!(tab, Tab::ToDo | Tab::System) && was_listed && !listed_now
 }
 
 /// List under the bell and toasts; returns the answers to apply.
@@ -1201,7 +1206,8 @@ pub fn show(
     nui.column = None;
     update_toasts(list, nui, now, env.message_seconds, env.tip_seconds, env.hidden, dnd);
 
-    let listed_now = list.listed().next().is_some();
+    nui.center.start_on_news(list, nui.open);
+    let listed_now = list.any_for_us();
     if nui.open && list_emptied(nui.was_listed, listed_now, nui.center.tab) {
         nui.open = false;
     }
@@ -1227,7 +1233,8 @@ pub fn show(
                                     .color(p.ink),
                             );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let any_info = list.list.iter().any(|n| !n.interactive());
+                                let section = nui.center.tab.section();
+                                let any_info = list.list.iter().any(|n| section.is_none_or(|s| s == n.section) && !n.interactive());
                                 if ui
                                     .add_enabled(
                                         any_info,
@@ -1243,13 +1250,17 @@ pub fn show(
                                     ))
                                     .clicked()
                                 {
-                                    list.clear_info();
+                                    match section {
+                                        Some(section) => list.clear_section(section),
+                                        None => list.clear_info(),
+                                    }
                                 }
                             });
                         });
                         ui.add_space(4.0);
                         // the history, as in Aurora's center
-                        if super::notification_center::tabs(ui, p, &mut nui.center.tab) {
+                        super::notification_center::tabs(ui, p, &mut nui.center.tab, list);
+                        let Some(section) = nui.center.tab.section() else {
                             ui.add_space(4.0);
                             super::notification_center::history_list(
                                 ui,
@@ -1257,15 +1268,16 @@ pub fn show(
                                 icons,
                                 world,
                                 hist,
+                                &mut nui.center.history,
                                 &mut nui.center.query,
                                 ctx.content_rect().height() * 0.7,
                                 &mut asks,
                                 &nui.privacy,
                             );
                             return;
-                        }
+                        };
                         ui.add_space(4.0);
-                        if list.listed().next().is_none() {
+                        if !list.any_in(section) {
                             ui.add_space(14.0);
                             ui.vertical_centered(|ui| {
                                 ui.label(
@@ -1283,7 +1295,7 @@ pub fn show(
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 4.0;
                                 // newest first
-                                for n in list.list.iter_mut().rev().filter(|n| !n.transient) {
+                                for n in list.list.iter_mut().rev().filter(|n| !n.transient && n.section == section) {
                                     if close_script_prompt(ctx, n, false) {
                                         answers.push((n.id, Response::Dismiss));
                                         continue;
@@ -1404,6 +1416,7 @@ mod tests {
             data,
             text: String::new(),
             transient: false,
+            section: Default::default(),
             quiet: false,
             maturity: 0,
         };

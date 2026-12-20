@@ -16442,6 +16442,34 @@ impl App {
                     }
                 }
             }
+            // the tabs: what the AI did and the system's information apart
+            if self.frame_count == crate::demo::notifs::SECTIONS_AT
+                && let Some(tab) = mode.strip_prefix("sections")
+            {
+                use ui::notification_center::Tab;
+                for name in ["Witch House", "Holo stand", "Map frame"] {
+                    self.mcp_notice(aurora_i18n::tr!("mcp-did-create-object", name = name));
+                }
+                self.world.notifications.push(
+                    crate::world::notifications::Kind::Info,
+                    aurora_i18n::tr!("world-region-alerts-version-title"),
+                    aurora_i18n::tr!("world-region-alerts-version-body", new = "2026-12-01", old = "2026-11-03"),
+                    crate::world::notifications::Data::None,
+                );
+                self.notif_ui.center.tab = match tab {
+                    "-history" => Tab::History,
+                    _ => Tab::ToDo,
+                };
+                self.notif_ui.open = tab != "-live";
+            }
+            if self.frame_count == crate::demo::notifs::SECTIONS_AT + 5 {
+                use ui::notification_center::Tab;
+                match mode.as_str() {
+                    "sections-system" => self.notif_ui.center.tab = Tab::System,
+                    "sections-ai" => self.notif_ui.center.tab = Tab::Ai,
+                    _ => {}
+                }
+            }
             if self.frame_count == crate::demo::notifs::LIST_AT && matches!(mode.as_str(), "list" | "history" | "dnd" | "legacy-history") {
                 self.notif_ui.open = true;
                 if mode.ends_with("history") {
@@ -23625,7 +23653,7 @@ impl App {
                     Some(ui::region_message_prompt::PromptAction::Profile(id)) => self.profile_ui.open(&mut self.world, id),
                     None => {}
                 }
-                let had_notifications = self.world.notifications.listed().next().is_some();
+                let had_notifications = self.world.notifications.any_for_us();
                 for (id, r) in answers {
                     if self.region_restart_bell_answer(id, &r) {
                         continue;
@@ -23673,7 +23701,7 @@ impl App {
                         self.open_web_link(u, None);
                     }
                 }
-                let listed_now = self.world.notifications.listed().next().is_some();
+                let listed_now = self.world.notifications.any_for_us();
                 if self.notif_ui.open && ui::notifications::list_emptied(had_notifications, listed_now, self.notif_ui.center.tab) {
                     self.notif_ui.open = false;
                     ctx.request_repaint();

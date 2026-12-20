@@ -18,6 +18,9 @@ pub const FILE: &str = "notification_history.json";
 /// Entries kept: the newest 500, none older than 30 days.
 pub const MAX_ENTRIES: usize = 500;
 pub const MAX_AGE_SECS: u64 = 30 * 24 * 3600;
+/// The AI's entries among them: a long session of work does not push the
+/// notices out.
+pub const MAX_AI_ENTRIES: usize = 150;
 
 /// What the card looked like (its icon and accent in the list).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +39,28 @@ pub enum Look {
     /// Information, and a kind a newer version wrote.
     #[serde(other)]
     Info,
+}
+
+/// The tab of the center a notification is listed under: what people and
+/// objects send, the viewer's and the region's own information, and what an
+/// AI connected by MCP did (a Frost addition).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Section {
+    System,
+    Ai,
+    /// Also the entries written before the sections existed.
+    #[default]
+    #[serde(other)]
+    ToDo,
+}
+
+impl Section {
+    pub const ALL: [Section; 3] = [Section::ToDo, Section::System, Section::Ai];
+
+    fn is_to_do(&self) -> bool {
+        *self == Section::ToDo
+    }
 }
 
 /// What became of the notification.
@@ -109,6 +134,8 @@ pub struct Entry {
     /// (`Notifications::name_resident`): the entry keeps naming them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub named: bool,
+    #[serde(default, skip_serializing_if = "Section::is_to_do")]
+    pub section: Section,
 }
 
 fn info() -> Look {
@@ -164,8 +191,8 @@ pub struct History {
     early: Vec<Entry>,
     /// The worker has delivered the file.
     read: bool,
-    /// A clear was requested before the worker delivered the saved entries.
-    cleared_while_loading: bool,
+    /// The sections cleared before the worker delivered the saved entries.
+    cleared_while_loading: Vec<Section>,
 }
 
 impl History {
@@ -221,16 +248,17 @@ impl History {
             return;
         };
         self.read = true;
-        self.entries = if self.cleared_while_loading { VecDeque::new() } else { read.into() };
+        let cleared = std::mem::take(&mut self.cleared_while_loading);
+        self.entries = read.into();
+        self.entries.retain(|e| !cleared.contains(&e.section));
         let early = std::mem::take(&mut self.early);
         for e in early.into_iter().rev() {
             self.entries.push_front(e);
         }
         self.prune(now_secs());
-        if self.cleared_while_loading || !self.entries.is_empty() {
+        if !cleared.is_empty() || !self.entries.is_empty() {
             self.save();
         }
-        self.cleared_while_loading = false;
     }
 
     /// The worker has not delivered the file yet.
@@ -248,12 +276,14 @@ impl History {
         self.save();
     }
 
-    /// Remove every saved and pending entry without changing notifications
-    /// that are still waiting in the center's "To do" list.
-    pub fn clear(&mut self) {
-        self.early.clear();
-        self.entries.clear();
-        self.cleared_while_loading |= self.loading();
+    /// Remove every saved and pending entry of `section` without changing
+    /// the notifications still listed in the center.
+    pub fn clear(&mut self, section: Section) {
+        self.early.retain(|e| e.section != section);
+        self.entries.retain(|e| e.section != section);
+        if self.loading() {
+            self.cleared_while_loading.push(section);
+        }
         self.save();
     }
 
@@ -278,13 +308,19 @@ impl History {
         self.entries.len() + self.early.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.early.is_empty() && self.entries.is_empty()
+    /// Nothing kept in `section`.
+    pub fn is_empty(&self, section: Section) -> bool {
+        !self.entries().any(|e| e.section == section)
     }
 
-    /// 500 entries at most, none older than 30 days.
+    /// 500 entries at most, 150 of them the AI's, none older than 30 days.
     fn prune(&mut self, now: u64) {
         self.entries.retain(|e| now.saturating_sub(e.time) <= MAX_AGE_SECS);
+        let mut ai = 0;
+        self.entries.retain(|e| {
+            ai += usize::from(e.section == Section::Ai);
+            e.section != Section::Ai || ai <= MAX_AI_ENTRIES
+        });
         self.entries.truncate(MAX_ENTRIES);
     }
 
@@ -320,6 +356,7 @@ mod tests {
             outcome: Outcome::Read,
             follow: Follow::Restore,
             named: false,
+            section: Section::ToDo,
         }
     }
 
@@ -393,7 +430,7 @@ mod tests {
         )
         .expect("write");
         let mut h = History::load(path.clone());
-        h.clear();
+        h.clear(Section::ToDo);
         for _ in 0..500 {
             h.poll();
             if h.read {
@@ -401,10 +438,10 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(h.is_empty());
+        assert!(h.is_empty(Section::ToDo));
         drop(h);
         let h = loaded(path.clone());
-        assert!(h.is_empty());
+        assert!(h.is_empty(Section::ToDo));
         let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
     }
 
@@ -413,7 +450,7 @@ mod tests {
         let mut h = History::default();
         let now = now_secs();
         h.add(entry(now - MAX_AGE_SECS - 5, "too old"));
-        assert!(h.is_empty());
+        assert!(h.is_empty(Section::ToDo));
         for i in 0..(MAX_ENTRIES + 20) {
             h.add(entry(now, &format!("n{i}")));
         }
@@ -447,5 +484,38 @@ mod tests {
         let e = &read.value.entries[0];
         assert_eq!((e.look, e.outcome, &e.title), (Look::Info, Outcome::Read, &"t".to_string()));
         assert_eq!(e.follow, Follow::None);
+    }
+
+    /// The AI's entries stay within their own room and are cleared apart.
+    #[test]
+    fn the_ai_never_pushes_the_notices_out() {
+        let now = now_secs();
+        let mut h = History::default();
+        h.add(entry(now, "A group notice"));
+        for i in 0..MAX_ENTRIES + 50 {
+            let mut e = entry(now, &format!("The AI created {i}"));
+            e.section = Section::Ai;
+            h.add(e);
+        }
+        assert_eq!(h.len(), MAX_AI_ENTRIES + 1);
+        assert!(h.entries().any(|e| e.title == "A group notice"));
+        h.clear(Section::Ai);
+        assert!(h.is_empty(Section::Ai));
+        assert!(!h.is_empty(Section::ToDo));
+    }
+
+    /// An entry without a section, or with one of a newer version, is a
+    /// notice; the others come back as they were written.
+    #[test]
+    fn the_section_of_an_entry_is_read_back() {
+        let old: Entry = serde_json::from_str(r#"{"time":1}"#).expect("an old entry");
+        assert_eq!(old.section, Section::ToDo);
+        let newer: Entry = serde_json::from_str(r#"{"time":1,"section":"shops"}"#).expect("a newer entry");
+        assert_eq!(newer.section, Section::ToDo);
+        for section in Section::ALL {
+            let e = Entry { section, ..entry(1, "x") };
+            let text = serde_json::to_string(&e).expect("written");
+            assert_eq!(serde_json::from_str::<Entry>(&text).expect("read"), e);
+        }
     }
 }

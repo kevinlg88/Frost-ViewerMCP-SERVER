@@ -19,6 +19,10 @@
 //! `PIE_TOASTS_AT`, a friend online among them, then opens the pie menu
 //! in the middle of the window, with a wider gap between the toasts
 //! (`PIE_TOASTS_GAP`) and a more transparent pie (`PIE_TOASTS_OPACITY`).
+//! `sections` opens the list on a group notice, what an AI did and the
+//! system's information, each under its tab; `sections-system`,
+//! `sections-ai` and `sections-history` show those tabs, `sections-live`
+//! the cards as they come, the list closed.
 
 use aurora_net::NetEvent;
 use uuid::Uuid;
@@ -35,6 +39,8 @@ pub const DND_AT: u64 = 640;
 pub const LIST_AT: u64 = 2700;
 /// Frame at which a few cards are answered (`history`): they leave "To do".
 pub const ANSWER_AT: u64 = 2650;
+/// Frame at which `sections` fills and opens the list.
+pub const SECTIONS_AT: u64 = 760;
 /// Frame at which the purchase is delivered (`purchase`, `purchase-open`).
 pub const PURCHASE_AT: u64 = 700;
 /// Frame at which the toasts of `pie-toasts` arrive; the pie menu opens
@@ -177,7 +183,9 @@ pub fn events(frame: u64, agent: Uuid) -> Vec<NetEvent> {
     use super::{DEMO_NOVA, DEMO_TESS};
     // two group notices at frame 700: Aurora Builders (no insignia) without
     // an attachment, Northern Wolves (an insignia) with one
-    if mode().is_some_and(|m| m.ends_with("group-notice") || m == "group-notice-saved" || m == "group-notice-chat") {
+    if mode()
+        .is_some_and(|m| m.ends_with("group-notice") || m == "group-notice-saved" || m == "group-notice-chat" || m.starts_with("sections"))
+    {
         return if frame == 700 {
             vec![
                 group_notice(

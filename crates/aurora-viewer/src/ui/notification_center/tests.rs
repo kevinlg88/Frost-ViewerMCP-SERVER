@@ -14,6 +14,7 @@ fn teleport_history_hides_old_destinations_and_actions_under_showloc() {
         outcome: Outcome::Declined,
         follow: Follow::Place("secondlife://Test%20Destination/12/34/56".into()),
         named: false,
+        section: Section::ToDo,
     };
     let mut shown = original.clone();
     hide_teleport_history_location(&mut shown, false);
@@ -616,4 +617,103 @@ fn a_broken_saved_center_width_comes_back_to_the_default() {
     }
     .sanitized();
     assert_eq!(s.notification_width, 540.0);
+}
+
+/// What the AI did unrolls as it happens, below the other cards and however
+/// many they are; it is not counted on the bell and never takes the place of
+/// a notice, whose tab keeps it.
+#[test]
+fn the_ai_keeps_to_its_own_tab() {
+    let mut list = Notifications::default();
+    let mut c = CenterUi::default();
+    let offer = list.push(Kind::Group, "A group notice", "", Data::None);
+    let alert = info(&mut list, "The region restarts");
+    for i in 0..150 {
+        list.push_ai(format!("The AI created {i}"));
+    }
+    update(&list, &mut c, at(0.0), 30.0);
+    // bottom to top: the AI's newest, then the notices; none of its others
+    // waits behind "+ N more"
+    let newest = list.list.last().expect("the AI's last").id;
+    let (shown, behind) = visible(&c);
+    assert_eq!(
+        shown.iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![newest - 1, newest, offer, alert]
+    );
+    assert_eq!(behind, 0);
+    update(&list, &mut c, Moment { open: true, ..at(0.1) }, 30.0);
+    assert_eq!(bell_count(&list, &c), 2);
+    assert_eq!(list.unread(), 2);
+    let ids = |list: &Notifications, s: Section| list.listed().filter(|n| n.section == s).map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(ids(&list, Section::ToDo), vec![offer]);
+    assert_eq!(ids(&list, Section::System), vec![alert]);
+    // "Mark all read" under AI leaves the other tabs alone
+    list.read_section(Section::Ai);
+    assert!(!list.any_in(Section::Ai));
+    assert_eq!(list.listed().filter(|n| !n.read).count(), 2);
+}
+
+/// Four notices out: the AI's cards still show below the newest three, and
+/// only the notice waits behind.
+#[test]
+fn the_ai_shows_below_a_full_stack_of_notices() {
+    let mut list = Notifications::default();
+    let mut c = CenterUi::default();
+    let ai = list.push_ai("The AI created a box");
+    let notices: Vec<u64> = (0..4).map(|i| info(&mut list, &format!("Notice {i}"))).collect();
+    update(&list, &mut c, at(0.0), 30.0);
+    let (shown, behind) = visible(&c);
+    assert_eq!(
+        shown.iter().map(|p| p.id).collect::<Vec<_>>(),
+        vec![ai, notices[1], notices[2], notices[3]]
+    );
+    assert_eq!(behind, 1);
+}
+
+/// Alone, the AI's cards show the newest two and leave without a ring.
+#[test]
+fn the_ai_alone_shows_what_it_does_and_never_rings() {
+    let mut list = Notifications::default();
+    let mut c = CenterUi::default();
+    let ids: Vec<u64> = (0..5).map(|i| list.push_ai(format!("The AI created {i}"))).collect();
+    update(&list, &mut c, at(0.0), 30.0);
+    let (shown, behind) = visible(&c);
+    assert_eq!(shown.iter().map(|p| p.id).collect::<Vec<_>>(), ids[3..].to_vec());
+    assert_eq!(behind, 0);
+    update(&list, &mut c, at(SHOW_INFO + 0.01), 30.0);
+    update(&list, &mut c, at(SHOW_INFO + FOLD + 0.1), 30.0);
+    assert!(c.peek.is_empty());
+    assert!(c.ring_at.is_none() && c.bump_at.is_none());
+    assert_eq!(bell_count(&list, &c), 0);
+    assert_eq!(list.unread_in(Section::Ai), 5);
+}
+
+/// The list opens on what waits, whatever tab was left there; the history
+/// stays.
+#[test]
+fn the_list_opens_on_what_waits() {
+    let mut list = Notifications::default();
+    let mut c = CenterUi {
+        tab: Tab::Ai,
+        ..CenterUi::default()
+    };
+    list.push_ai("The AI created a box");
+    c.start_on_news(&list, true);
+    assert_eq!(c.tab, Tab::Ai);
+    c.start_on_news(&list, false);
+    info(&mut list, "The region restarts");
+    c.start_on_news(&list, true);
+    assert_eq!(c.tab, Tab::System);
+    // chosen while open: kept
+    c.tab = Tab::Ai;
+    c.start_on_news(&list, true);
+    assert_eq!(c.tab, Tab::Ai);
+    c.start_on_news(&list, false);
+    list.push(Kind::Group, "A group notice", "", Data::None);
+    c.start_on_news(&list, true);
+    assert_eq!(c.tab, Tab::ToDo);
+    c.start_on_news(&list, false);
+    c.tab = Tab::History;
+    c.start_on_news(&list, true);
+    assert_eq!(c.tab, Tab::History);
 }
