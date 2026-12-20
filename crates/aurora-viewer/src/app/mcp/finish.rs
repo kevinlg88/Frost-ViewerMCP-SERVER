@@ -13,12 +13,14 @@ const MOST_BYTES: u64 = 64 * 1024 * 1024;
 const PICTURES: &[&str] = &["png", "jpg", "jpeg", "tga", "bmp", "webp"];
 const MESHES: &[&str] = &["dae", "gltf", "glb"];
 const SOUNDS: &[&str] = &["wav"];
+const ANIMATIONS: &[&str] = &["anim"];
 /// Second Life refuses sound assets longer than this.
 const SOUND_SECONDS: u32 = 30;
 
 pub(super) enum Shape {
     Picture(u32, u32),
     Sound(f32),
+    Animation(f32),
 }
 
 type Encoded = Result<(Vec<u8>, Shape), String>;
@@ -108,6 +110,13 @@ fn encode_sound(path: &Path) -> Encoded {
     }
     let data = sound.encode().map_err(|error| error.to_string())?;
     Ok((data, Shape::Sound(sound.duration())))
+}
+
+fn encode_animation(path: &Path) -> Encoded {
+    let bytes = std::fs::read(path).map_err(|error| format!("The file cannot be read: {error}"))?;
+    let (animation, data) =
+        aurora_assets::prepare_animation_upload(&bytes).map_err(|error| format!("Second Life would refuse this animation: {error}"))?;
+    Ok((data, Shape::Animation(animation.duration)))
 }
 
 impl App {
@@ -235,10 +244,35 @@ impl App {
         Ok(Next::Enter(Stage::Finish(Step::Encode { draft, answer })))
     }
 
+    pub(super) fn mcp_animation_upload(&mut self, arguments: &Value) -> Result<Next, String> {
+        self.mcp_inventory_allowed()?;
+        let path = local_file(arguments, ANIMATIONS)?;
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("animation").to_owned();
+        let name = Some(text(arguments, "name")?.trim())
+            .filter(|n| !n.is_empty())
+            .map_or(stem, str::to_owned);
+        let description = text(arguments, "description")?.trim().to_owned();
+        check_label(&name, "name", 63)?;
+        check_label(&description, "description", 127)?;
+        require(Policy::PrintableNoPipe, &name)?;
+        require(Policy::PrintableNoPipe, &description)?;
+        let folder = if arguments["folder_id"].is_null() {
+            Imports::default_folder(&self.world, &self.settings.inventory, Kind::Animation)
+        } else {
+            self.mcp_new_item_folder(arguments, 0)?
+        };
+        let (reply, answer) = sync_channel(1);
+        std::thread::spawn(move || {
+            let _ = reply.send(encode_animation(&path));
+        });
+        let draft = Draft { kind: Kind::Animation, folder, name, description };
+        Ok(Next::Enter(Stage::Finish(Step::Encode { draft, answer })))
+    }
+
     fn mcp_ask_upload(&self, draft: Draft, data: Vec<u8>, shape: Shape) -> Result<Next, String> {
         let size = match shape {
             Shape::Picture(width, height) => (width, height),
-            Shape::Sound(_) => (0, 0),
+            Shape::Sound(_) | Shape::Animation(_) => (0, 0),
         };
         let cost = self.photo_prices().cost(draft.kind, size);
         let cost = cost.ok_or("The upload price is not known yet. Nothing was uploaded.")?;
@@ -249,6 +283,9 @@ impl App {
         let what = match shape {
             Shape::Picture(width, height) => aurora_i18n::tr!("mcp-line-texture", name = format!("{} ({width} x {height})", draft.name)),
             Shape::Sound(seconds) => aurora_i18n::tr!("mcp-line-sound", name = draft.name.clone(), seconds = format!("{seconds:.1}")),
+            Shape::Animation(seconds) => {
+                aurora_i18n::tr!("mcp-line-animation", name = draft.name.clone(), seconds = format!("{seconds:.1}"))
+            }
         };
         let lines = vec![
             what,
@@ -257,6 +294,7 @@ impl App {
         ];
         let title = match draft.kind {
             Kind::Sound => aurora_i18n::tr!("mcp-ask-upload-sound"),
+            Kind::Animation => aurora_i18n::tr!("mcp-ask-upload-animation"),
             _ => aurora_i18n::tr!("mcp-ask-upload"),
         };
         let upload = Request {
@@ -379,6 +417,9 @@ mod tests {
         }
         for path in ["C:/sound.mp3", "C:/none/missing.wav"] {
             assert!(local_file(&json!({ "path": path }), SOUNDS).is_err(), "{path}");
+        }
+        for path in ["C:/pose.bvh", "pose.anim", "C:/none/missing.anim"] {
+            assert!(local_file(&json!({ "path": path }), ANIMATIONS).is_err(), "{path}");
         }
     }
 }

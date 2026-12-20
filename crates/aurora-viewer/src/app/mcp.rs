@@ -814,6 +814,7 @@ impl App {
             tools::OBJECT_MATERIAL => self.mcp_material(arguments),
             tools::TEXTURE_UPLOAD => self.mcp_texture_upload(arguments),
             tools::SOUND_UPLOAD => self.mcp_sound_upload(arguments),
+            tools::ANIMATION_UPLOAD => self.mcp_animation_upload(arguments),
             tools::MESH_UPLOAD => self.mcp_mesh_upload(arguments).map(|v| Next::Done(Ok(v))),
             tools::RENAME => self.mcp_rename(arguments),
             tools::SET_NEXT_OWNER => self.mcp_ask_rights(arguments),
