@@ -21,6 +21,7 @@ mod objects;
 mod photo;
 mod place;
 mod prims;
+mod profile;
 mod talk;
 mod textures;
 mod trash;
@@ -82,6 +83,7 @@ enum Action {
         offer: Offer,
     },
     Trash(trash::Bin),
+    Profile(profile::Change),
     Upload(Box<aurora_net::inventory::upload::Request>),
     Market {
         request: aurora_net::slm::SlmRequest,
@@ -126,6 +128,7 @@ enum Stage {
     Animation(animation::Step),
     Place(place::Step),
     Note(notes::Step),
+    Profile(profile::Step),
     Finish(finish::Step),
     Folder(folders::Step),
     Texture(textures::Step),
@@ -283,6 +286,7 @@ impl Stage {
             Stage::Live(step) => step.late(),
             Stage::Animation(step) => step.late(),
             Stage::Note(step) => step.late(),
+            Stage::Profile(step) => step.late(),
             Stage::Gesture { .. } => "The new gesture was not confirmed in time. Look for it before creating it again.",
             Stage::Finish(step) => step.late(),
             Stage::Folder(_) => "The change was not confirmed in time. Look with inventory_list before retrying.",
@@ -810,6 +814,10 @@ impl App {
             tools::NOTECARD_SAVE => self.mcp_save_card(arguments),
             tools::NOTECARD_CREATE => self.mcp_create_card(arguments),
             tools::GESTURE_CREATE => self.mcp_create_gesture(arguments),
+            tools::PROFILE_GET => Ok(self.mcp_profile(profile::After::Show)),
+            tools::PROFILE_EDIT => Ok(self.mcp_profile(profile::After::Edit)),
+            tools::PICK_SAVE => Ok(self.mcp_profile(profile::After::Save)),
+            tools::PICK_DELETE => Ok(self.mcp_profile(profile::After::Delete)),
             tools::OBJECT_LIGHT => self.mcp_light(arguments),
             tools::OBJECT_MATERIAL => self.mcp_material(arguments),
             tools::TEXTURE_UPLOAD => self.mcp_texture_upload(arguments),
@@ -890,6 +898,7 @@ impl App {
             Stage::Animation(step) => self.mcp_animation_step(step),
             Stage::Place(step) => self.mcp_place_step(step),
             Stage::Note(step) => self.mcp_note_step(step),
+            Stage::Profile(step) => self.mcp_profile_step(step, arguments),
             Stage::Gesture { request } => self.mcp_gesture_created(request),
             Stage::Finish(step) => self.mcp_finish_step(step),
             Stage::Package(package) => self.mcp_packaged(package),
@@ -1501,6 +1510,7 @@ impl App {
             Action::Sale { object, offer } => self.mcp_do_sale(object, offer),
             Action::Upload(upload) => Ok(self.mcp_do_upload(*upload)),
             Action::Trash(bin) => self.mcp_do_trash(bin),
+            Action::Profile(change) => self.mcp_do_profile(change),
             Action::Market { request, want } => Ok(self.mcp_do_market(request, want)),
         }
     }

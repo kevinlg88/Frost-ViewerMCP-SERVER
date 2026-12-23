@@ -44,6 +44,10 @@ pub const NOTECARD_READ: &str = "notecard_read";
 pub const NOTECARD_SAVE: &str = "notecard_save";
 pub const NOTECARD_CREATE: &str = "notecard_create";
 pub const GESTURE_CREATE: &str = "gesture_create";
+pub const PROFILE_GET: &str = "profile_get";
+pub const PROFILE_EDIT: &str = "profile_edit";
+pub const PICK_SAVE: &str = "pick_save";
+pub const PICK_DELETE: &str = "pick_delete";
 pub const OBJECT_LIGHT: &str = "object_light";
 pub const OBJECT_MATERIAL: &str = "object_material";
 pub const TEXTURE_UPLOAD: &str = "texture_upload";
@@ -101,6 +105,10 @@ const ALL: &[&str] = &[
     NOTECARD_SAVE,
     NOTECARD_CREATE,
     GESTURE_CREATE,
+    PROFILE_GET,
+    PROFILE_EDIT,
+    PICK_SAVE,
+    PICK_DELETE,
     OBJECT_LIGHT,
     OBJECT_MATERIAL,
     TEXTURE_UPLOAD,
@@ -610,6 +618,45 @@ pub fn list() -> Vec<Value> {
             &["name", "steps"],
         ),
         tool(
+            PROFILE_GET,
+            "Read the user's own Second Life profile: the about texts, the pictures and every pick with its text and place.",
+            true,
+            json!({}),
+            &[],
+        ),
+        tool(
+            PROFILE_EDIT,
+            "Change the user's own public profile. Read it with profile_get first: a text given replaces the whole old one, and what is left out stays. The user must allow it in a window of the viewer; the old texts are kept in a backup file.",
+            false,
+            json!({
+                "about": text("The Second Life about text, with line breaks and [https://address label] links"),
+                "first_life_about": text("The first life text"),
+                "picture_item_id": id("A texture or snapshot of the inventory, for the profile picture"),
+                "first_life_picture_item_id": id("A texture or snapshot of the inventory, for the first life picture"),
+            }),
+            &[],
+        ),
+        tool(
+            PICK_SAVE,
+            "Create a pick in the user's profile where the avatar is now, or change one of theirs. What is left out stays. The user must allow it in a window of the viewer; a changed pick is kept in a backup file.",
+            false,
+            json!({
+                "pick_id": id("The pick to change, as profile_get gives it; leave out to create one"),
+                "name": text("Name, 63 characters at most; needed for a new pick"),
+                "description": text("Text, 1023 bytes at most"),
+                "picture_item_id": id("A texture or snapshot of the inventory"),
+                "here": { "type": "boolean", "description": "For a pick that exists: move it to where the avatar is now (default false)" },
+            }),
+            &[],
+        ),
+        tool(
+            PICK_DELETE,
+            "Delete a pick from the user's profile for good. The user must allow it in a window of the viewer; its text is kept in a backup file.",
+            false,
+            json!({ "pick_id": id("The pick, as profile_get gives it") }),
+            &["pick_id"],
+        ),
+        tool(
             OBJECT_LIGHT,
             "Make a prim give light, change its light or turn it off. What is left out stays as it is.",
             false,
@@ -753,6 +800,6 @@ fn tool(name: &str, description: &str, read_only: bool, properties: Value, requi
             "required": required,
             "additionalProperties": false,
         },
-        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | TEXTURE_UPLOAD | SOUND_UPLOAD | ANIMATION_UPLOAD | NOTECARD_SAVE | TRASH | OBJECT_REMOVE_ITEM | OBJECT_UNLINK | OBJECT_SET_SALE | MARKETPLACE_UPDATE | SET_NEXT_OWNER), "openWorldHint": false },
+        "annotations": { "readOnlyHint": read_only, "destructiveHint": matches!(name, SCRIPT_SAVE | TEXTURE_UPLOAD | SOUND_UPLOAD | ANIMATION_UPLOAD | NOTECARD_SAVE | TRASH | OBJECT_REMOVE_ITEM | OBJECT_UNLINK | OBJECT_SET_SALE | MARKETPLACE_UPDATE | SET_NEXT_OWNER | PROFILE_EDIT | PICK_SAVE | PICK_DELETE), "openWorldHint": false },
     })
 }

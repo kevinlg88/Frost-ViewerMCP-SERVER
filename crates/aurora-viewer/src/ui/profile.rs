@@ -2142,7 +2142,7 @@ fn side_list(ui: &mut egui::Ui, p: &Palette, items: &[(Uuid, String)], selected:
 }
 
 /// LLAgentBenefitsMgr "picks_limit" (login account_level_benefits).
-fn picks_limit(world: &World) -> usize {
+pub(crate) fn picks_limit(world: &World) -> usize {
     world
         .login
         .as_ref()
