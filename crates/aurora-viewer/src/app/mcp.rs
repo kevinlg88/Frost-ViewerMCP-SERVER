@@ -1659,7 +1659,7 @@ impl App {
         });
         let Some((id, title, lines)) = question else { return };
         let mut answer = None;
-        let modal = crate::ui::widgets::Modal::new(egui::Id::unique("frost_mcp_question")).show(ctx, |ui| {
+        crate::ui::widgets::Modal::new(egui::Id::unique("frost_mcp_question")).show(ctx, |ui| {
             ui.set_width(400.0);
             ui.label(RichText::new(title).size(15.0).strong().color(p.ink));
             ui.add_space(8.0);
@@ -1677,9 +1677,6 @@ impl App {
                 }
             });
         });
-        if modal.should_close() && answer.is_none() {
-            answer = Some(false);
-        }
         if let Some(answer) = answer {
             self.mcp.verdicts.insert(id, answer);
         }
