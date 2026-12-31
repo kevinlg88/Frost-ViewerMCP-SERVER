@@ -1085,7 +1085,7 @@ impl App {
     }
 
     fn mcp_item(&self, item: &InvItem) -> Value {
-        json!({
+        let mut value = json!({
             "item_id": item.id,
             "name": item.name,
             "description": item.desc,
@@ -1094,7 +1094,11 @@ impl App {
             "path": self.mcp_path(item.parent),
             "permissions": rights(rules::held(&self.world.inventory, item)),
             "next_owner": rights(item.next_owner_mask),
-        })
+        });
+        if item.asset_type == 24 || item.asset_type == 25 {
+            value["link_to"] = json!(item.asset_id);
+        }
+        value
     }
 
     fn mcp_search(&self, arguments: &Value) -> ToolResult {
